@@ -285,12 +285,29 @@ pub(crate) fn framework_bindings(root: &Path) -> Vec<(String, String)> {
 }
 
 /// The class bindings of booting: the discovered packages' providers, which register after bootstrap/app.php and so
-/// replace its bindings, then ApplicationBuilder::withExceptions()'s handler when bootstrap/app.php calls it.
+/// replace its bindings, then the kernels, then ApplicationBuilder::withExceptions()'s handler when bootstrap/app.php
+/// calls it. The Testbench skeleton binds Testbench's kernels (Foundation\Application::resolveApplicationHttpKernel()
+/// and resolveApplicationConsoleKernel()); an app's `Application::configure()` calls ApplicationBuilder::withKernels(),
+/// which binds the framework's.
 pub(crate) fn bootstrap_bindings(root: &Path) -> Vec<(String, String)> {
     let mut bindings = package_bindings(root);
-    if std::fs::read_to_string(root.join("bootstrap/app.php"))
-        .is_ok_and(|app| app.contains("->withExceptions("))
-    {
+    let app = std::fs::read_to_string(root.join("bootstrap/app.php")).unwrap_or_default();
+    let kernels = if super::testbench::package(root).is_some() {
+        Some("Orchestra\\Testbench")
+    } else if app.contains("Application::configure(") {
+        Some("Illuminate\\Foundation")
+    } else {
+        None
+    };
+    if let Some(namespace) = kernels {
+        for kind in ["Http", "Console"] {
+            bindings.push((
+                format!("Illuminate\\Contracts\\{kind}\\Kernel"),
+                format!("{namespace}\\{kind}\\Kernel"),
+            ));
+        }
+    }
+    if app.contains("->withExceptions(") {
         bindings.push((
             "Illuminate\\Contracts\\Debug\\ExceptionHandler".to_string(),
             "Illuminate\\Foundation\\Exceptions\\Handler".to_string(),

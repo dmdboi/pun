@@ -230,6 +230,95 @@ fn bootstrap_container_bindings() {
     );
 }
 
+/// Larastan asks the booted container for the kernel contracts: an app's `Application::configure()` calls
+/// ApplicationBuilder::withKernels(), which binds the framework's kernels, and the Testbench skeleton binds
+/// Testbench's. A contract nothing binds stays the contract. PHPStan 2.4.0 with Larastan 3.16.0 in a Laravel 13.46.0
+/// app, and in a package with Testbench 11, dumps these types and reports the one undefined method.
+#[test]
+fn container_kernels() {
+    let analyse = |testbench: bool| {
+        let root = std::env::temp_dir().join(format!(
+            "pun-container-kernels-{testbench}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = if testbench {
+            root.join("vendor/orchestra/testbench-core/laravel")
+        } else {
+            root.clone()
+        };
+        let framework = root.join("vendor/laravel/framework/src/Illuminate/Foundation");
+        for dir in [&framework, &app.join("bootstrap"), &root.join("src")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(
+            framework.join("Application.php"),
+            "<?php\n\nnamespace Illuminate\\Foundation;\n\nclass Application\n{\n    const VERSION = '13.46.0';\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("bootstrap/app.php"),
+            if testbench {
+                "<?php\n\nreturn Application::create(basePath: $config['laravel']);\n"
+            } else {
+                "<?php\n\nreturn Application::configure(basePath: dirname(__DIR__))->create();\n"
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("laravel.php"),
+            "<?php\n\nnamespace Illuminate\\Contracts\\Http {\n    interface Kernel {}\n}\n\nnamespace Illuminate\\Contracts\\Console {\n    interface Kernel {}\n}\n\nnamespace Illuminate\\Contracts\\Support {\n    interface Arrayable {}\n}\n\nnamespace Illuminate\\Foundation\\Http {\n    class Kernel implements \\Illuminate\\Contracts\\Http\\Kernel\n    {\n        public function addToMiddlewarePriorityBefore($before, $middleware): static\n        {\n            return $this;\n        }\n    }\n}\n\nnamespace Illuminate\\Foundation\\Console {\n    class Kernel implements \\Illuminate\\Contracts\\Console\\Kernel {}\n}\n\nnamespace Orchestra\\Testbench\\Http {\n    final class Kernel extends \\Illuminate\\Foundation\\Http\\Kernel {}\n}\n\nnamespace Orchestra\\Testbench\\Console {\n    final class Kernel extends \\Illuminate\\Foundation\\Console\\Kernel {}\n}\n\nnamespace {\n    function app($abstract = null, array $parameters = []) {}\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/Probe.php"),
+            "<?php\n\nuse Illuminate\\Contracts\\Console\\Kernel as ConsoleKernel;\nuse Illuminate\\Contracts\\Http\\Kernel;\nuse Illuminate\\Contracts\\Support\\Arrayable;\n\nfunction probe(): void\n{\n    \\PHPStan\\dumpType(app(Kernel::class));\n    \\PHPStan\\dumpType(app(ConsoleKernel::class));\n    \\PHPStan\\dumpType(app(Arrayable::class));\n    app(Kernel::class)->addToMiddlewarePriorityBefore('a', 'b');\n    app(Kernel::class)->nope();\n}\n",
+        )
+        .unwrap();
+        let mut parameters = Array::new();
+        parameters.set(Key::from("level"), Parameter::Int(6));
+        parameters.set(Key::from("noModelMake"), Parameter::Bool(true));
+        parameters.set(
+            Key::from("fileExtensions"),
+            Parameter::Array(Array::list([Parameter::str("php")])),
+        );
+        let mut project = Project::from_config(&root, &parameters);
+        project.analysed = vec![root.join("src/Probe.php")];
+        project.scanned = vec![root.join("laravel.php"), framework.join("Application.php")];
+        let got: Vec<_> = (run(&project).unwrap().into_iter())
+            .map(|e| (e.line, e.identifier, e.message))
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        got
+    };
+    let expected = |namespace: &str| {
+        vec![
+            (
+                9,
+                "phpstan.dumpType".to_string(),
+                format!("Dumped type: {namespace}\\Http\\Kernel"),
+            ),
+            (
+                10,
+                "phpstan.dumpType".to_string(),
+                format!("Dumped type: {namespace}\\Console\\Kernel"),
+            ),
+            (
+                11,
+                "phpstan.dumpType".to_string(),
+                "Dumped type: Illuminate\\Contracts\\Support\\Arrayable".to_string(),
+            ),
+            (
+                13,
+                "method.notFound".to_string(),
+                format!("Call to an undefined method {namespace}\\Http\\Kernel::nope()."),
+            ),
+        ]
+    };
+    assert_eq!(analyse(false), expected("Illuminate\\Foundation"));
+    assert_eq!(analyse(true), expected("Orchestra\\Testbench"));
+}
+
 /// A package analysed from its own root: Larastan boots the Testbench skeleton, whose config/auth.php reads
 /// `AUTH_MODEL`, which testbench.yaml's `env` sets (`auth()` resolved through the core aliases of the larastan-app
 /// fixture's Application.php). PHPStan 2.4.0 with Larastan 3.16.0 and Testbench 11 in a Laravel 13.45.0 package dumps `Acme\Widget\Tests\Fixtures\User|null` with the variable, and without it

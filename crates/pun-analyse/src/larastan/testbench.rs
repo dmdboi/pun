@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// The package whose Testbench skeleton (`<package>/vendor/orchestra/testbench-core/laravel`) Larastan boots.
-fn package(root: &Path) -> Option<&Path> {
+pub(crate) fn package(root: &Path) -> Option<&Path> {
     if root.ends_with("vendor/orchestra/testbench-core/laravel") {
         root.ancestors().nth(4)
     } else {
