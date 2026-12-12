@@ -1541,6 +1541,28 @@ where
     Some(values)
 }
 
+/// The type a scope reads for `key` before any narrowing, also for an offset or property path no local holds.
+pub(crate) fn get_scope_type_for_key<A>(context: &Context<'_, '_, A>, key: Word, block_context: &BlockContext<'_>) -> Option<TUnion>
+where
+    A: Arena,
+{
+    if let Some(existing) = block_context.locals.get(&key) {
+        return Some((**existing).clone());
+    }
+    get_value_for_key(
+        context,
+        key,
+        &mut block_context.clone(),
+        &AssertionMap::default(),
+        false,
+        false,
+        false,
+        false,
+        block_context.flags.inside_loop(),
+        &mut false,
+    )
+}
+
 #[allow(clippy::multiple_unsafe_ops_per_block)]
 #[allow(clippy::semicolon_inside_block)]
 fn get_value_for_key<A>(

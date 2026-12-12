@@ -1,0 +1,26 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 2
+    },
+    "files": {
+        "guards.php": {
+            "errors": 2,
+            "messages": [
+                {
+                    "message": "Ternary operator condition is always false.",
+                    "line": 34,
+                    "ignorable": true,
+                    "identifier": "ternary.alwaysFalse"
+                },
+                {
+                    "message": "Dumped type: true",
+                    "line": 45,
+                    "ignorable": false,
+                    "identifier": "phpstan.dumpType"
+                }
+            ]
+        }
+    },
+    "errors": []
+}

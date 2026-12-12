@@ -5131,3 +5131,13 @@ which reads the body's `getKeepVoidType()`, the arrow function now records its b
 has an actual `void` arm (a raw `mixed` keeps the value type, as `ExpressionResult::getKeepVoidType()` does).
 `crates/pun-analyse/tests/arrow_void_return.rs` covers it, with a `null` body, a nullable call and a declared
 `?int` return as controls, against PHPStan 2.4.0.
+
+## A conjunction holder whose offset guard does not narrow
+
+`utils/conditional.rs` `conjunction_holders()` dropped a no-op condition only when the guard was a stored local, so
+`if (! $hex && $spec[1] !== '1') return;` kept a holder "`$spec[1]` is `string` makes `$hex` true" for an offset no
+local held yet. Any later `$spec[1]` type is a `string`, so the holder fired on the false edge of `if ($hex)`, made it
+unreachable and left `$hex` true. As `ConditionalExpressionHolderRecipe::evaluate()` reads the expression's scope
+type, the check now reads the guard through `reconciler::get_scope_type_for_key()`, which falls back to the offset or
+property path's value. `crates/pun-analyse/tests/conjunction_offset_guard.rs` covers it, with a `$s === null` guard
+that still narrows, against PHPStan 2.4.0.

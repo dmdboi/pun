@@ -73,6 +73,7 @@ mod compound_signature_channels;
 mod conditional_type_correlation;
 mod config_shape_offsets;
 mod conjunction_falsey_disjunctions;
+mod conjunction_offset_guard;
 mod constant_foreach;
 mod constant_function;
 mod constant_initializers;

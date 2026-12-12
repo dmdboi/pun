@@ -315,7 +315,8 @@ fn conjunction_holders<'ctx, A: Arena>(
         let keys: Vec<Word> = assertions.keys().copied().filter(|key| trackable(key)).collect();
         Some((scope, keys))
     };
-    let mut add = |guard: Option<(BlockContext<'ctx>, Vec<Word>)>,
+    let mut add = |context: &Context<'ctx, '_, A>,
+                   guard: Option<(BlockContext<'ctx>, Vec<Word>)>,
                    condition: Option<(BlockContext<'ctx>, Vec<Word>)>,
                    target: Option<(BlockContext<'ctx>, Vec<Word>)>| {
         let (Some((guard_scope, _)), Some((_, conditions)), Some((target_scope, targets))) = (guard, condition, target)
@@ -330,7 +331,11 @@ fn conjunction_holders<'ctx, A: Arena>(
         // ConditionalExpressionHolderRecipe::evaluate() drops a condition that leaves its expression's type as it
         // was (`$count` stays mixed while `!is_numeric($count) || ...` is true): such a guard would hold for every
         // value, and the holder would narrow the target whichever side of the conjunction was false (#202).
-        if left.locals.get(guard).is_some_and(|before| before == guard_type) {
+        // The scope type is read through the expression, so an offset or property path no local holds yet
+        // (`$spec[1] !== '1'` leaves `string` as it was) is a no-op condition too.
+        if crate::reconciler::get_scope_type_for_key(context, *guard, left)
+            .is_some_and(|before| before == **guard_type)
+        {
             return;
         }
         for target in targets.iter().filter(|target| *target != guard) {
@@ -345,13 +350,13 @@ fn conjunction_holders<'ctx, A: Arena>(
         let guard = specify(context, left, binary.lhs, true);
         let condition = specify(context, left, binary.lhs, false);
         let target = specify(context, left, binary.rhs, false);
-        add(guard, condition, target);
+        add(context, guard, condition, target);
     }
     if !is_and(binary.lhs) {
         let guard = specify(context, left, binary.rhs, true);
         let condition = specify(context, left, binary.rhs, false);
         let target = specify(context, left, binary.lhs, false);
-        add(guard, condition, target);
+        add(context, guard, condition, target);
     }
 }
 
