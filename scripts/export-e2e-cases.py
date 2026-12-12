@@ -3,7 +3,7 @@
 per rule, with what real Pint does to it.
 
 Rules: every fixer Pinkary's config enables (scripts/data/pinkary-effective.json, with its effective options), plus
-new_with_parentheses and Pint/phpdoc_type_annotations_only (laravel preset / Pest config), plus the 16 Pun/ fixers.
+new_with_parentheses and Pint/phpdoc_type_annotations_only (laravel preset / Pest config), plus the Pun/ fixers.
 For a Pint rule the input is the first upstream fixture input (crates/pun-fixers/tests/fixtures/<rule>.json) that real
 Pint changes with `{"preset": "empty", "rules": {<rule>: <options>}}` (falling back to the fixture case's own
 configuration); `expected` is the file Pint writes and `test_stdout`/`test_exit` what `pint --test` prints and
@@ -42,7 +42,6 @@ PUN = {
     'Pun/sensitive_parameter': ("<?php\n\nfunction login(string $username, string $password): void {\n    // ...\n}\n", "<?php\n\nfunction login(string $username, #[\\SensitiveParameter] string $password): void {\n    // ...\n}\n"),
     'Pun/use_dedicated_expectation': ("<?php\n\nexpect(is_array($value))->toBeTrue();\n", "<?php\n\nexpect($value)->toBeArray();\n"),
     'Pun/use_simpler_expectation': ("<?php\n\nexpect($a > $b)->toBeTrue();\n", "<?php\n\nexpect($a)->toBeGreaterThan($b);\n"),
-    'Pun/use_specific_expectations': ("<?php\n\nexpect($value)->toBe(true);\n", "<?php\n\nexpect($value)->toBeTrue();\n"),
 }
 
 

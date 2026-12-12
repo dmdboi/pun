@@ -2603,13 +2603,5 @@
   "input": "<?php\n\nexpect($a > $b)->toBeTrue();\n",
   "expected": "<?php\n\nexpect($a)->toBeGreaterThan($b);\n",
   "test_exit": 1
- },
- {
-  "rule": "Pun/use_specific_expectations",
-  "file": "test.php",
-  "pun.toml": "[format]\npreset = \"empty\"\n\n[lint.rules]\n\"pest/prefer-specific-expectations\" = \"error\"\n",
-  "input": "<?php\n\nexpect($value)->toBe(true);\n",
-  "expected": "<?php\n\nexpect($value)->toBeTrue();\n",
-  "test_exit": 1
  }
 ]

@@ -504,7 +504,7 @@ Left for 1.0: the rule docs content (below), name checks, signing and publishing
 | perf analyse: a lexer-aware name scan (code names plus docblocks only) would load about 8% fewer files on Pinkary; skipping vendor method bodies would load about 17% fewer, but Mago infers assertions from single-return bodies, so it needs a parity plan | todo |
 | coverage: the php_block_formatting.rs:221 exclusion in reports/COVERAGE.md is keyed by line number and moves with any edit above it; key it by something stable | todo |
 | coverage: measure punphp (pun-cli) on Linux; migrate::announce's decline branch is reached only by the Linux-only pty tests | todo |
-| audit item 46 follow-up: Pun/use_specific_expectations (like its sibling Pest rules) skips `namespace\expect(..)`, which Mago fixes in the global namespace; decide whether all Pest rules should accept it | todo |
+| audit item 46 follow-up: `pest/prefer-specific-expectations` (like its sibling Pest rules) skips `namespace\expect(..)`, which Mago fixes in the global namespace; decide whether all Pest rules should accept it | todo |
 | fixers: switch_continue_to_break decodes `continue 0X1F;` as octal because it checks only lowercase `0x`/`0b`; upstream does the same, so keep it unless upstream changes | todo |
 | audit item 55 follow-up: switch to_fixer's `{at}: ` prefix and constraint::lowest's 'invalid constraint' prefix to `.with_context` once pun-cli/src/watch.rs prints `{e:#}` | todo |
 | tests: crates/pun-cli/tests/cli.rs and output.rs fake read errors with mode 000; assert the error only when std::fs::read really fails | todo |

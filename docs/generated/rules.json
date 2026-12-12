@@ -10826,13 +10826,13 @@
       "id": "lint/pest/prefer-specific-expectations",
       "command": "lint",
       "group": "pest",
-      "summary": "Use toBeTrue()/toBeFalse()/toBeNull() instead of toBe(true|false|null).",
+      "summary": "Use dedicated Pest matchers for literal comparisons.",
       "enabled": [
         "lint-recommended",
         "lint-strict",
         "pest/coding-style"
       ],
-      "fix": "safe",
+      "fix": "mixed",
       "ecosystem": "pest",
       "tools": [
         "mago",
@@ -10841,7 +10841,6 @@
       ],
       "upstream": [
         "Pest\\Rector\\Rules\\SimplifyToLiteralBooleanRector",
-        "Pun/use_specific_expectations",
         "SimplifyToLiteralBoolean",
         "SimplifyToLiteralBooleanRector",
         "use-specific-expectations"

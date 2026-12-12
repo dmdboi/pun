@@ -12481,7 +12481,7 @@
         "rules": [
           "lint/pest/prefer-specific-expectations"
         ],
-        "note": "Merged with Pun/use_specific_expectations, use-specific-expectations.",
+        "note": "Merged with use-specific-expectations.",
         "unsupported": false
       },
       {
@@ -26927,16 +26927,6 @@
         "unsupported": false
       },
       {
-        "name": "Pun/use_specific_expectations",
-        "tool": "pun",
-        "url": "https://mago.carthage.software/1.61.0/en/tools/linter/rules/",
-        "rules": [
-          "lint/pest/prefer-specific-expectations"
-        ],
-        "note": "Merged with SimplifyToLiteralBoolean, use-specific-expectations. Options: same.",
-        "unsupported": false
-      },
-      {
         "name": "ambiguous-constant-access",
         "tool": "mago-linter",
         "url": "https://mago.carthage.software/1.61.0/en/tools/linter/rules/#ambiguous-constant-access",
@@ -28785,7 +28775,7 @@
         "rules": [
           "lint/pest/prefer-specific-expectations"
         ],
-        "note": "Merged with Pun/use_specific_expectations, SimplifyToLiteralBoolean. Options: same.",
+        "note": "Merged with SimplifyToLiteralBoolean. Options: same.",
         "unsupported": false
       },
       {

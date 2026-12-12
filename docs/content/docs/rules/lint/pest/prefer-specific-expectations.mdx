@@ -2,7 +2,7 @@
 title: "lint/pest/prefer-specific-expectations"
 pagination: false
 seo:
-  description: "Use toBeTrue()/toBeFalse()/toBeNull() instead of toBe(true|false|null). Replaces Pun/use_specific_expectations, SimplifyToLiteralBoolean."
+  description: "Use dedicated Pest matchers for literal comparisons. Replaces SimplifyToLiteralBoolean, use-specific-expectations."
   title: "lint/pest/prefer-specific-expectations: PHP linter rule"
 ---
 
@@ -10,11 +10,11 @@ seo:
 
 <RuleId id="lint/pest/prefer-specific-expectations" />
 
-In the [`lint-recommended`](/docs/rules/presets/lint-recommended) preset and every stricter one. In Rector's [`pest/coding-style`](/docs/rules/sets/pest/coding-style) set. Needs the [`pest` extension](/docs/configuration/pun-toml#extensions). Safe fix.
+In the [`lint-recommended`](/docs/rules/presets/lint-recommended) preset and every stricter one. In Rector's [`pest/coding-style`](/docs/rules/sets/pest/coding-style) set. Needs the [`pest` extension](/docs/configuration/pun-toml#extensions). Safe fix where types prove it, unsafe otherwise.
 
 ## What it does
 
-Use toBeTrue()/toBeFalse()/toBeNull() instead of toBe(true&#124;false&#124;null).
+Use dedicated Pest matchers for literal comparisons.
 
 ## Configuration
 
@@ -27,7 +27,6 @@ To skip it in some files or lines, add an [override](/docs/configuration/pun-tom
 
 ## Replaces
 
-- [`Pun/use_specific_expectations`](https://mago.carthage.software/1.61.0/en/tools/linter/rules/) (pun)
 - [`SimplifyToLiteralBoolean`](https://pestphp.com/docs/rector#content-simplifytoliteralbooleanrector) (pest-plugin-rector)
 - [`use-specific-expectations`](https://mago.carthage.software/1.61.0/en/tools/linter/rules/#use-specific-expectations) (mago-linter)
 
@@ -37,6 +36,6 @@ These old IDs are now this rule. A config that still names one stops with an err
 
 - `lint/pest/prefer-to-be-true-false`
 
-Pest Rector's toEqual() and toBe([]) to toBeEmpty() rewrites are not covered yet.
+Loose boolean comparisons and comparisons to an empty array or string are rewritten only when the subject is known to have the corresponding type. Empty-string rewrites are unsafe: Pest's `toBeEmpty()` also accepts the string `"0"`. Unlike Rector, Pun skips unpacked arguments such as `toBe(...[])`.
 
 [More lint/pest rules](/docs/rules/lint/pest) · [Edit this page](https://github.com/shipfastlabs/pun/edit/main/crates/pun-config/rules/mapping.toml)

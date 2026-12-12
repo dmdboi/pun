@@ -195,7 +195,7 @@ From mapping.toml (`scripts/check-rule-mapping.py` prints them):
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | PHP-CS-Fixer 3.95.25 | 300 | 163 | 115 | - | 18 (deprecated → successor) | 4 |
 | Pint's own fixers | 3 | 1 | 1 | - | 1 | - |
-| Pun `Pun/*` (Mago ports) | 17 | - | 17 | - | - | - |
+| Pun `Pun/*` (Mago ports) | 15 | - | 15 | - | - | - |
 | Rector core 2.9.2 | 523 | 15 | 263 | - | 2 | 243 |
 | rector-laravel 2.7.3 | 141 | - | 94 | - | - | 47 |
 | pest-plugin-rector 5.x-dev@8c1b780 | 61 | - | 59 | - | - | 2 |
