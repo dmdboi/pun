@@ -1,7 +1,11 @@
 use crate::problem::{Fix, Safety};
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
-use mago_syntax::cst::{Access, BinaryOperator, Call, Expression, Node, NodeKind, Statement};
+use mago_codex::ttype::union::TUnion;
+use mago_syntax::cst::{
+    Access, BinaryOperator, Call, ClassLikeMemberSelector, Expression, Node, NodeKind,
+    PropertyAccess, Statement,
+};
 
 use crate::rules::support::class_members::type_of;
 use crate::rules::support::docblocks::doc_comment;
@@ -116,7 +120,11 @@ fn is_dead_instanceof_assert(
         return false;
     };
     let wanted = resolve_class_name(ancestors, name);
-    let Some(t) = type_of(facts, value) else {
+    let declared = match value {
+        Expression::Access(Access::Property(p)) => declared_property_type(facts, p),
+        _ => None,
+    };
+    let Some(t) = declared.as_ref().or_else(|| type_of(facts, value)) else {
         return false;
     };
     !t.types.is_empty()
@@ -131,4 +139,26 @@ fn is_dead_instanceof_assert(
                     .codebase
                     .is_instance_of(own.as_bytes(), wanted.as_bytes())
         })
+}
+
+/// Rector's PropertyFetchTypeResolver::getVendorPropertyFetchType(): on an object of a known class with
+/// the property, a property fetch has the property's declared type, not the type an earlier assert
+/// narrowed it to. `$this` is no ObjectType there, so `$this->prop` keeps the scope's type.
+fn declared_property_type(facts: &Facts, p: &PropertyAccess<'_>) -> Option<TUnion> {
+    let ClassLikeMemberSelector::Identifier(property) = &p.property else {
+        return None;
+    };
+    let object = type_of(facts, p.object)?;
+    let [TAtomic::Object(TObject::Named(class))] = object.types.as_ref() else {
+        return None;
+    };
+    if class.is_this {
+        return None;
+    }
+    let name = format!("${}", String::from_utf8_lossy(property.value));
+    let metadata = facts
+        .documented()
+        .get_declaring_property(class.name.as_bytes(), name.as_bytes())?;
+    let t = &metadata.type_metadata.as_ref()?.type_union;
+    (!t.is_mixed()).then(|| t.clone())
 }
