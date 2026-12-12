@@ -856,7 +856,10 @@ where
 }
 
 fn determine_numeric_result(op: &BinaryOperator<'_>, left: &TAtomic, right: &TAtomic, in_loop: bool) -> Vec<TAtomic> {
+    // A loop generalizes a plain int operand's result, but not `&`, whose result a non-negative operand bounds
+    // (PHPStan keeps `$x & 0xFF` as `int<0, 255>` in a loop)
     if in_loop
+        && !matches!(op, BinaryOperator::BitwiseAnd(_))
         && (matches!(left, TAtomic::Scalar(TScalar::Integer(i)) if i.is_unspecified())
             || matches!(right, TAtomic::Scalar(TScalar::Integer(i)) if i.is_unspecified()))
     {

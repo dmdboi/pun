@@ -5112,3 +5112,12 @@ empty range is never (the `**` pair is no longer marked invalid for it); an expo
 base; anything else is the benevolent `(float|int)` (`benevolent_power()`, also used by `pow()` in
 `plugin/libraries/stdlib/math/pow.rs`). `crates/pun-analyse/tests/integer_power.rs` covers it, with a negative
 exponent range and a float base as controls, against PHPStan 2.4.0.
+
+## `&` keeps its range inside a loop
+
+`expression/binary/arithmetic.rs` `determine_numeric_result()`: inside a loop an operation with a plain `int`
+operand returned `int` before the operator was looked at, so `chr(octdec($x) & 0xFF)` in a `for` reported
+`argument.type`. PHPStan keeps `$x & 0xFF` as `int<0, 255>` in a loop, and a non-negative operand bounds `&`, so
+it cannot grow between iterations: `&` now skips that shortcut. Other operators keep it.
+`crates/pun-analyse/tests/loop_bitwise_and.rs` covers it, with `|` and `>>` in a loop as controls, against PHPStan
+2.4.0.

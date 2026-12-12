@@ -1,0 +1,26 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 2
+    },
+    "files": {
+        "escape.php": {
+            "errors": 2,
+            "messages": [
+                {
+                    "message": "Parameter #1 $codepoint of function chr expects int<0, 255>, int given.",
+                    "line": 36,
+                    "ignorable": true,
+                    "identifier": "argument.type"
+                },
+                {
+                    "message": "Parameter #1 $codepoint of function chr expects int<0, 255>, int given.",
+                    "line": 47,
+                    "ignorable": true,
+                    "identifier": "argument.type"
+                }
+            ]
+        }
+    },
+    "errors": []
+}
