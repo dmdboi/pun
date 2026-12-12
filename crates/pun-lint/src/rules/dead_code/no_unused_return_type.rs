@@ -23,6 +23,7 @@ use crate::{Context, Report, Rule};
 const UNION_TYPES: u32 = 80000;
 const INTERSECTION_TYPES: u32 = 80100;
 const DNF_TYPES: u32 = 80200;
+const NEVER_TYPE: u32 = 80100;
 
 #[derive(Default)]
 pub struct NoUnusedReturnType {
@@ -489,7 +490,9 @@ fn member_name(t: &RType, in_union: bool, php_version: u32) -> Option<String> {
         RType::T(Type::Static(..)) if in_union => "self".to_string(),
         other => {
             let printed = to_phpdoc(&other.to_sub());
-            KEYWORDS.contains(&printed.as_str()).then_some(printed)?
+            // StaticTypeMapper maps a return type of NeverType to `never` from PHP 8.1
+            let never = printed == "never" && !in_union && php_version >= NEVER_TYPE;
+            (KEYWORDS.contains(&printed.as_str()) || never).then_some(printed)?
         }
     })
 }
