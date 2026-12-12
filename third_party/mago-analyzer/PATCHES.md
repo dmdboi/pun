@@ -5169,3 +5169,13 @@ method on `$this` or a fiber suspension, so `$this->pruned = false; $expression(
 `$this` (requireMoreCharacters) for a ClosureType with impure points inside a class, a callable target whose
 signature is a non-pure Closure now clears them too; a plain `callable` and a `pure-Closure` keep them, and readonly
 roots stay preserved. `crates/pun-analyse/tests/call_closure_invalidation.rs` covers it against PHPStan 2.4.0.
+
+## An object argument escapes only to a callee with side effects
+
+`invocation/post_process.rs` `clear_object_property_narrowings()` treated every object argument as escaping, and a
+method call on `$this` as `$this` escaping, so `$this->resolvePath($this->context, 'x')` (a private method returning
+a string) wiped the unrelated `$this->data` narrowing. ArgumentsHandler::processArgs() invalidates an object argument
+only when the callee's hasSideEffects() is yes. `callee_has_side_effects()` ports that: a method by
+`method_has_side_effects()`, a function when it returns void, is declared impure or is reflected with side effects,
+and never a closure, which has no callee reflection there. `crates/pun-analyse/tests/call_argument_invalidation.rs`
+covers it, with a void method on `$this` as a control, against PHPStan 2.4.0.

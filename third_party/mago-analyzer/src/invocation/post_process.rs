@@ -1307,6 +1307,28 @@ where
     })
 }
 
+/// ArgumentsHandler invalidates an object argument only for a callee whose hasSideEffects() is yes: a void or impure
+/// function, or a method by `method_has_side_effects()`. A closure has no callee reflection there.
+fn callee_has_side_effects<A>(context: &Context<'_, '_, A>, target: &InvocationTarget<'_>) -> bool
+where
+    A: Arena,
+{
+    let Some(metadata) = target.get_function_like_metadata() else {
+        return false;
+    };
+    if metadata.method_metadata.is_some() {
+        return method_has_side_effects(context, target);
+    }
+    if matches!(target.get_function_like_identifier(), Some(FunctionLikeIdentifier::Closure(_))) {
+        return false;
+    }
+    metadata.return_type_metadata.as_ref().is_some_and(|ty| ty.type_union.is_void())
+        || metadata.reflected_side_effects.map_or_else(
+            || metadata.declared_purity() == Some(false),
+            |effects| effects == ReflectedSideEffects::Yes,
+        )
+}
+
 /// Clears observations dependent on receivers or arguments that may have changed.
 pub(crate) fn clear_object_property_narrowings<'ctx, 'arena, A>(
     context: &Context<'ctx, 'arena, A>,
@@ -1478,7 +1500,8 @@ pub(crate) fn clear_object_property_narrowings<'ctx, 'arena, A>(
                 })
         })
     });
-    for argument in invocation.arguments_source.iter_arguments().filter(|_| !keeps_arguments) {
+    let invalidates_arguments = !keeps_arguments && callee_has_side_effects(context, &invocation.target);
+    for argument in invocation.arguments_source.iter_arguments().filter(|_| invalidates_arguments) {
         let Some(expression) = argument.value() else {
             continue;
         };
