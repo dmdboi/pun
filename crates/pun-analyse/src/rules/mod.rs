@@ -21,6 +21,7 @@ mod classes;
 mod compact;
 mod conditional_return;
 mod constants;
+mod curl_getinfo;
 mod current;
 mod date_format;
 mod date_interval;

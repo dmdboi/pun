@@ -72,6 +72,7 @@ pub(super) fn registry(
     registry.register_function_provider(Pow);
     registry.register_function_provider(super::implode::Implode);
     registry.register_function_provider(MbConvertEncoding);
+    registry.register_function_provider(super::curl_getinfo::CurlGetinfo);
     registry.register_function_provider(
         mago_analyzer::plugin::libraries::stdlib::constant::ConstantProvider,
     );

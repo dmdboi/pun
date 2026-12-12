@@ -1,0 +1,50 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 6
+    },
+    "files": {
+        "info.php": {
+            "errors": 6,
+            "messages": [
+                {
+                    "message": "Method Repro\\Info::redirectUrl() should return string but returns string|false.",
+                    "line": 24,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Info::totalTime() should return int but returns float.",
+                    "line": 29,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Info::unknownOption() should return string but returns false.",
+                    "line": 40,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Info::anyOption() should return string but returns (array<string, float|int|list<array<string, string>>|string|null>|false).",
+                    "line": 45,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Info::allComponents() should return string but returns (array<string, float|int|list<array<string, string>>|string|null>|false).",
+                    "line": 50,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Info::nullOption() should return int but returns (array<string, float|int|list<array<string, string>>|string|null>|false).",
+                    "line": 55,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                }
+            ]
+        }
+    },
+    "errors": []
+}
