@@ -1,0 +1,32 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 3
+    },
+    "files": {
+        "calls.php": {
+            "errors": 3,
+            "messages": [
+                {
+                    "message": "Dumped type: bool",
+                    "line": 21,
+                    "ignorable": false,
+                    "identifier": "phpstan.dumpType"
+                },
+                {
+                    "message": "Dumped type: false",
+                    "line": 33,
+                    "ignorable": false,
+                    "identifier": "phpstan.dumpType"
+                },
+                {
+                    "message": "Dumped type: false",
+                    "line": 35,
+                    "ignorable": false,
+                    "identifier": "phpstan.dumpType"
+                }
+            ]
+        }
+    },
+    "errors": []
+}

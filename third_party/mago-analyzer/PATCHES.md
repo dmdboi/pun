@@ -5160,3 +5160,12 @@ that still narrows, against PHPStan 2.4.0.
 subject now always takes its original subject assertions: an arm other than the default proves the left side is set.
 `crates/pun-analyse/tests/match_coalesce_subject.rs` covers it, with the default's own arm as a control, against
 PHPStan 2.4.0.
+
+## Calling a Closure that may be impure forgets `$this`'s properties
+
+`invocation/post_process.rs` `clear_object_property_narrowings()` cleared `$this->` narrowings only for an impure
+method on `$this` or a fiber suspension, so `$this->pruned = false; $expression($path);` kept `false` and
+`! $this->pruned` was reported always true. As FuncCallScopeEffectsHelper::applyCallScopeEffects() invalidates
+`$this` (requireMoreCharacters) for a ClosureType with impure points inside a class, a callable target whose
+signature is a non-pure Closure now clears them too; a plain `callable` and a `pure-Closure` keep them, and readonly
+roots stay preserved. `crates/pun-analyse/tests/call_closure_invalidation.rs` covers it against PHPStan 2.4.0.

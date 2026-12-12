@@ -1364,7 +1364,13 @@ pub(crate) fn clear_object_property_narrowings<'ctx, 'arena, A>(
         })
         .collect();
     let is_self_method_call = invalidated_receiver.is_some_and(|receiver| receiver.as_bytes() == b"$this");
-    let clears_this = is_self_method_call || (suspends_fiber && block_context.scope.get_class_like_name().is_some());
+    // FuncCallScopeEffectsHelper: calling a Closure value that may be impure, inside a class, invalidates `$this`
+    let invokes_impure_closure = matches!(
+        &invocation.target,
+        InvocationTarget::Callable { signature, .. } if signature.is_closure && !signature.is_pure
+    );
+    let clears_this = is_self_method_call
+        || ((suspends_fiber || invokes_impure_closure) && block_context.scope.get_class_like_name().is_some());
     if is_self_method_call {
         block_context.definitely_uninitialized_property_ids.clear();
     }

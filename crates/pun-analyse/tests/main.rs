@@ -38,6 +38,7 @@ mod built_in_parameter_types;
 mod builtin_callable_variants;
 mod builtin_method_effects;
 mod builtin_returns;
+mod call_closure_invalidation;
 mod call_scope_observations;
 mod call_site_variance;
 mod call_site_variance_callbacks;
