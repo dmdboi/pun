@@ -50,3 +50,74 @@ function narrowing(array $map, array $letters, array $loose, array $kept, array 
         dumpType($ids);
     }
 }
+
+final class Paste
+{
+    // A loop condition's in_array() narrows each pass's haystack, not the first pass's `list<true>`.
+    /** @param list<string> $files */
+    public function parallel(array $files): int
+    {
+        $count = count($files);
+        $open = array_fill(0, $count, true);
+        $lines = 0;
+
+        for ($i = 0; $i < $count && in_array(true, $open, true); $i++) {
+            if ($open[$i] && $files[$i] !== '') {
+                $lines++;
+
+                continue;
+            }
+
+            $open[$i] = false;
+        }
+
+        return $lines;
+    }
+
+    /** @param list<string> $files */
+    public function drain(array $files): void
+    {
+        $open = array_fill(0, count($files), true);
+        while (in_array(true, $open, true)) {
+            dumpType($open);
+            $open[0] = false;
+        }
+    }
+}
+
+final class Flags
+{
+    // A false in_array() leaves the haystack as it was: it is never narrowed to empty.
+    /** @param array<int, string> $args */
+    public function dirs(array $args): string
+    {
+        if (in_array('-c', $args, true)) {
+            return 'cleared';
+        }
+
+        dumpType($args);
+        $perLine = in_array('-p', $args, true) || in_array('-v', $args, true);
+
+        return $perLine ? 'lines' : 'one';
+    }
+
+    /** @param list<string> $args */
+    public function negated(array $args): void
+    {
+        if (! in_array('-c', $args, true)) {
+            dumpType($args);
+        } else {
+            dumpType($args);
+        }
+    }
+
+    /** @param non-empty-list<string> $args */
+    public function alreadyNonEmpty(array $args): void
+    {
+        if (in_array('-c', $args, true)) {
+            return;
+        }
+
+        dumpType($args);
+    }
+}

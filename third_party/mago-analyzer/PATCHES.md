@@ -5132,6 +5132,15 @@ has an actual `void` arm (a raw `mixed` keeps the value type, as `ExpressionResu
 `crates/pun-analyse/tests/arrow_void_return.rs` covers it, with a `null` body, a nullable call and a declared
 `?int` return as controls, against PHPStan 2.4.0.
 
+## A false `!in_array()` is the call's truthy context
+
+`formula.rs` `negate_or_synthesize()` built the else branch of `if (! in_array($n, $h, true))` by negating the
+negation of the call's clauses. Pun's `in_array()` provider (`crates/pun-analyse/src/rules/in_array.rs`) makes the
+haystack non-empty only in the truthy context, as InArrayFunctionTypeSpecifyingExtension does, so that assertion has
+no negation and the round trip lost it. The negation of `!in_array(...)` is now the call's own formula.
+`crates/pun-analyse/tests/in_array_haystack.rs` covers it, with the falsey branches that keep the haystack as it was,
+against PHPStan 2.4.0.
+
 ## A conjunction holder whose offset guard does not narrow
 
 `utils/conditional.rs` `conjunction_holders()` dropped a no-op condition only when the guard was a stored local, so

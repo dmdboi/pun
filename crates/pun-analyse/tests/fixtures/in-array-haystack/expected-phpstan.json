@@ -30,6 +30,36 @@
    "identifier": "phpstan.dumpType",
    "message": "Dumped type: non-empty-array<string, int>",
    "tip": null
+  },
+  {
+   "line": 82,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: non-empty-list<bool>",
+   "tip": null
+  },
+  {
+   "line": 98,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array<int, string>",
+   "tip": null
+  },
+  {
+   "line": 108,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: list<string>",
+   "tip": null
+  },
+  {
+   "line": 110,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: non-empty-list<string>",
+   "tip": null
+  },
+  {
+   "line": 121,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: non-empty-list<string>",
+   "tip": null
   }
  ]
 }

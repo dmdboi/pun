@@ -1470,6 +1470,28 @@ fn get_formula_from_assertions(
     )])
 }
 
+/// The `in_array()` call `expression` negates, as `!in_array(...)`.
+fn negated_in_array_call<'expression, 'arena, A>(
+    expression: &'expression Expression<'arena>,
+    assertion_context: AssertionContext<'_, '_, A>,
+) -> Option<&'expression Expression<'arena>>
+where
+    A: Arena,
+{
+    let Expression::UnaryPrefix(unary_prefix) = unwrap_expression(expression) else { return None };
+    if !unary_prefix.operator.is_not() {
+        return None;
+    }
+    let operand = unwrap_expression(unary_prefix.operand);
+    matches!(operand, Expression::Call(Call::Function(call)) if crate::resolver::function::is_builtin_function_call(
+        call,
+        b"in_array",
+        assertion_context.resolved_names,
+        assertion_context.codebase,
+    ))
+    .then_some(operand)
+}
+
 /// A function call with an argument `$a = <expression with an id>`: `TypeSpecifier::create()` specifies both sides.
 fn assigns_to_expression<A>(expression: &Expression, assertion_context: AssertionContext<'_, '_, A>) -> bool
 where
@@ -1525,6 +1547,18 @@ where
 {
     let negated_clauses = if assigns_to_expression(conditional, assertion_context) {
         negate_each_clause(clauses, algebra_thresholds)
+    } else if let Some(call) = negated_in_array_call(conditional, assertion_context) {
+        // A false `!in_array()` is the call's truthy context, which PHPStan specifies on its own: negating the
+        // negation would lose the haystack's non-empty fact, which has no falsey counterpart.
+        get_formula(
+            conditional.span(),
+            conditional.span(),
+            call,
+            assertion_context,
+            artifacts,
+            algebra_thresholds,
+            formula_size_threshold,
+        )
     } else if collect_conditional_assertions(conditional, true, artifacts, formula_size_threshold).is_empty() {
         negate_formula(clauses, algebra_thresholds)
     } else {

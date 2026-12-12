@@ -60,18 +60,11 @@ fn narrowed(array: &TArray, needle: &TAtomic) -> Option<TAtomic> {
     }
 }
 
-/// The haystack array made non-empty, `None` when it is a shape.
-fn non_empty(array: &TArray) -> Option<TAtomic> {
+/// Whether the haystack array is narrowed to non-empty: not a shape.
+fn narrows_to_non_empty(array: &TArray) -> bool {
     match array {
-        TArray::List(list) if list.known_elements.is_none() => {
-            let mut list = list.clone();
-            list.non_empty = true;
-            Some(TAtomic::Array(TArray::List(list)))
-        }
-        TArray::Keyed(keyed) if keyed.known_items.is_none() && keyed.parameters.is_some() => Some(
-            TAtomic::Array(TArray::Keyed(keyed.clone().with_non_empty(true))),
-        ),
-        _ => None,
+        TArray::List(list) => list.known_elements.is_none(),
+        TArray::Keyed(keyed) => keyed.known_items.is_none() && keyed.parameters.is_some(),
     }
 }
 
@@ -94,10 +87,13 @@ impl FunctionAssertionProvider for InArray {
         // one array: the assertions of a conjunction intersect, so a union haystack cannot be narrowed per array
         let haystack = haystack.get_single_array()?;
         let mut assertions = InvocationAssertions::new();
-        if let Some(non_empty) = non_empty(haystack) {
+        // PHPStan intersects the haystack with non-empty-array where it is narrowed, not with the type this pass
+        // saw: a loop condition's assertion must not pin a later pass to the first pass's value type. It does so
+        // only in the truthy context, so the assertion is not negatable: a false call never makes the haystack empty.
+        if narrows_to_non_empty(haystack) {
             assertions.add_if_true(
                 mago_word::word("$haystack"),
-                vec![Assertion::IsType(non_empty)],
+                vec![Assertion::NonEmptyCountable(false)],
             );
         }
         if let [needle] = needle.types.as_ref()
