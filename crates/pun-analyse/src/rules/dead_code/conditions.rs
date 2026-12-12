@@ -479,7 +479,11 @@ impl Checker<'_, '_> {
     }
 
     fn exact(&self, span: Span) -> Option<bool> {
-        self.types.get(&span).and_then(|t| {
+        self.exact_in(span, CheckTypes::Full)
+    }
+
+    fn exact_in(&self, span: Span, types: CheckTypes) -> Option<bool> {
+        types.map(self).get(&span).and_then(|t| {
             if t.is_true() {
                 Some(true)
             } else {
@@ -816,7 +820,13 @@ fn compare(c: &mut Checker, b: &Binary) {
             return;
         }
     }
-    let value = c.exact(b.span());
+    // ImpossibleInstanceOfRule reads the native types when treatPhpDocTypesAsCertain is off
+    let types =
+        if kind == "Instanceof" && !c.on(crate::rules::Switches::TREAT_PHP_DOC_TYPES_AS_CERTAIN) {
+            CheckTypes::Native
+        } else {
+            CheckTypes::Full
+        };
     let right = match (kind, b.rhs) {
         ("Instanceof", Expression::Identifier(id)) => {
             Some(Type::Object(c.resolved(id), vec![], false))
@@ -826,7 +836,29 @@ fn compare(c: &mut Checker, b: &Binary) {
             .map(|k| Type::Object(c.display(k), vec![], false)),
         _ => c.phpstan_type(b.rhs),
     };
-    let (Some(value), Some(left), Some(right)) = (value, c.phpstan_type(b.lhs), right) else {
+    let left = types.argument(c, b.lhs);
+    let value = match types {
+        CheckTypes::Full => c.exact(b.span()),
+        // Mago's native lane has no instanceof result; this is InstanceofHandler's typeCallback on the native type
+        CheckTypes::Native => c.exact_in(b.span(), types).or_else(|| {
+            let (Some(left), Some(right)) = (&left, &right) else {
+                return None;
+            };
+            if c.in_trait().is_some() || !matches!(b.rhs, Expression::Identifier(_)) {
+                return None;
+            }
+            if matches!(left, Type::Never(_)) {
+                return Some(false);
+            }
+            let is = super::super::declared::with_classes(c, || is_super_type_of(right, left));
+            if is.no() {
+                Some(false)
+            } else {
+                is.yes().then_some(true)
+            }
+        }),
+    };
+    let (Some(value), Some(left), Some(right)) = (value, left, right) else {
         c.no_condition(b.span(), &format!("{identifier}.alwaysTrue"));
         return;
     };

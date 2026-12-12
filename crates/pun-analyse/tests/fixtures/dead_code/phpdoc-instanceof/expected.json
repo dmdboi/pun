@@ -1,0 +1,44 @@
+{
+    "false": [
+        {
+            "message": "Instanceof between PhpDocInstanceof\\User|null and PhpDocInstanceof\\MustVerify will always evaluate to false.",
+            "line": 24,
+            "ignorable": true,
+            "identifier": "instanceof.alwaysFalse"
+        },
+        {
+            "message": "Instanceof between PhpDocInstanceof\\User and PhpDocInstanceof\\User will always evaluate to true.",
+            "line": 35,
+            "ignorable": true,
+            "identifier": "instanceof.alwaysTrue"
+        }
+    ],
+    "true": [
+        {
+            "message": "Instanceof between PhpDocInstanceof\\User|null and PhpDocInstanceof\\MustVerify will always evaluate to false.",
+            "line": 19,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "instanceof.alwaysFalse"
+        },
+        {
+            "message": "Instanceof between PhpDocInstanceof\\User|null and PhpDocInstanceof\\MustVerify will always evaluate to false.",
+            "line": 24,
+            "ignorable": true,
+            "identifier": "instanceof.alwaysFalse"
+        },
+        {
+            "message": "Instanceof between PhpDocInstanceof\\User and PhpDocInstanceof\\User will always evaluate to true.",
+            "line": 30,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "instanceof.alwaysTrue"
+        },
+        {
+            "message": "Instanceof between PhpDocInstanceof\\User and PhpDocInstanceof\\User will always evaluate to true.",
+            "line": 35,
+            "ignorable": true,
+            "identifier": "instanceof.alwaysTrue"
+        }
+    ]
+}

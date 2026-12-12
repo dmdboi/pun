@@ -5198,3 +5198,22 @@ a control, against PHPStan 2.4.0.
 longer reported `offsetAccess.notFound`. Each variable key in the chain now gets the same assertion under the same
 conditions; the false branch still narrows no key. `crates/pun-analyse/tests/nested_isset_keys.rs` covers it, with a
 false-branch and a literal-inner-key control, against PHPStan 2.3.5.
+
+## The subject of `instanceof Name` keeps its native type
+
+ImpossibleInstanceOfRule with `treatPhpDocTypesAsCertain: false` reads `$scope->getNativeType($node->expr)`, and the
+native lane had no type for that subject in two cases:
+
+- `native.rs` `before_expression()` dropped the native locals at every `instanceof`. An `instanceof` whose class is a
+  name (which the analyzer does not walk) is now a supported shape, so its subject records a native type. The
+  `instanceof` itself still has no native value (`binary_type()` finds none for the class), so the native locals end
+  after it as before.
+- `native.rs` `parameter_types()` gave no native parameters to a function or method whose body is a single
+  `return`, because `scanner/assertion_inference.rs` infers `if_true_assertions` for it and `supported_function()`
+  rejects conditional assertions. Those inferred assertions tell callers about the arguments and do not change the
+  parameters inside the body, so `parameter_types()` now accepts them (`assertions_inferred`); explicit
+  `@phpstan-assert-if-true` tags are still rejected, and `function_continuation()` and `function_return_type()` are
+  unchanged.
+
+`crates/pun-analyse/tests/dead_code.rs` (`instanceof_reads_native_types_when_phpdoc_types_are_not_certain`) covers
+both, with a PHPDoc-typed subject as the control, against PHPStan 2.3.5.

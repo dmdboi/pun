@@ -54,14 +54,18 @@ fn builtin_predicate(function: &FunctionLikeMetadata) -> bool {
 }
 
 fn supported_function(function: &FunctionLikeMetadata) -> bool {
-    let predicate = builtin_predicate(function);
-    (function.flags.is_user_defined() || predicate)
+    supported_signature(function)
+        // These predicates' conditional PHPDoc assertions do not change the native signature
+        // or straight-line continuation. Calls used as conditions remain unsupported.
+        && (builtin_predicate(function)
+            || (function.if_true_assertions.is_empty() && function.if_false_assertions.is_empty()))
+}
+
+fn supported_signature(function: &FunctionLikeMetadata) -> bool {
+    (function.flags.is_user_defined() || builtin_predicate(function))
         && !function.flags.is_by_reference()
         && !function.flags.has_yield()
         && function.assertions.is_empty()
-        // These predicates' conditional PHPDoc assertions do not change the native signature
-        // or straight-line continuation. Calls used as conditions remain unsupported.
-        && (predicate || (function.if_true_assertions.is_empty() && function.if_false_assertions.is_empty()))
         && function.globals_accessed.is_empty()
         && function.parameters.iter().all(|parameter| {
             !parameter.flags.is_by_reference()
@@ -132,7 +136,9 @@ pub(crate) fn parameter_types(
     function: &FunctionLikeMetadata,
     codebase: &CodebaseMetadata,
 ) -> Option<WordMap<Rc<TUnion>>> {
-    if !supported_function(function) {
+    // Pun: the conditional assertions inferred from a body that is a single `return` tell its callers about the
+    // arguments; inside the body the parameters keep their native types
+    if !(supported_function(function) || function.assertions_inferred && supported_signature(function)) {
         return None;
     }
     function.parameters.iter().map(|parameter| {
@@ -227,6 +233,8 @@ pub(crate) fn before_expression(expression: &Expression<'_>, block: &mut BlockCo
                 || binary.operator.is_comparison()
                 || binary.operator.is_concatenation()
                 || matches!(binary.operator, BinaryOperator::LowXor(_) | BinaryOperator::NullCoalesce(_))
+                // Pun: the subject of `instanceof Name` keeps its native value; the result has none (binary_type)
+                || matches!(binary.operator, BinaryOperator::Instanceof(_)) && matches!(binary.rhs, Expression::Identifier(_))
         }
         Expression::Assignment(assignment) => {
             let mut target = assignment.lhs;
