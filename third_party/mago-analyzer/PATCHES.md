@@ -18,8 +18,6 @@ except `indoc`, which the inline loop-convergence tests need.
 Every sibling `mago-*` dependency remains pinned to `=1.65.1`.
 The root manifest patches `mago-analyzer` and `mago-codex`, excluding both directories from Pun's workspace members.
 
-
-
 ## Superseded by upstream 1.65.0
 
 These patches, or the named parts of them, were removed in the 1.65.0 merge because upstream now ships the behaviour.
@@ -5103,3 +5101,14 @@ inferred `Collection<*NEVER*, *NEVER*>`. As PHPStan's `InitializerExprTypeResolv
 the literal to a general array with the iterable's key, a mixed key now becomes `array-key`, so the literal is
 `array<V>` and a generic built from it infers `(int|string)` keys and `V`. `crates/pun-analyse/tests/spread_iterable.rs`
 covers it, with int-keyed, string-keyed and wrong-callback controls, against PHPStan 2.4.0.
+
+## `int ** int` ranges and the benevolent `(float|int)`
+
+`expression/binary/arithmetic.rs` `integer_power_result()`: an int raised to a non-negative int range was `int`,
+and to anything else `int|float`, so `intdiv($a, 10 ** $place)` reported `argument.type`. As PHPStan's
+`ExponentiateHelper::exponentiate()` and `IntegerRangeType::exponentiate()`, a range on either side (the other a
+range or a constant) raises the lower bounds and the upper bounds to an int range unless one is a float, and an
+empty range is never (the `**` pair is no longer marked invalid for it); an exponent of 0 gives `1` and of 1 the
+base; anything else is the benevolent `(float|int)` (`benevolent_power()`, also used by `pow()` in
+`plugin/libraries/stdlib/math/pow.rs`). `crates/pun-analyse/tests/integer_power.rs` covers it, with a negative
+exponent range and a float base as controls, against PHPStan 2.4.0.

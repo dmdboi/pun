@@ -491,7 +491,10 @@ where
                     block_context.flags.inside_loop(),
                 );
 
-                if numeric_results.iter().any(|a| matches!(a, TAtomic::Never)) {
+                // IntegerRangeType::fromInterval(): `**` gives never for an empty range, as `(-2) ** int<2, 5>`
+                if numeric_results.iter().any(|a| matches!(a, TAtomic::Never))
+                    && !matches!(binary.operator, BinaryOperator::Exponentiation(_))
+                {
                     invalid_pair = true;
                     if matches!(binary.operator, BinaryOperator::Division(_) | BinaryOperator::Modulo(_)) {
                         let right_is_zero = matches!(right_atomic.get_literal_int_value(), Some(0))
@@ -641,6 +644,11 @@ where
     let final_type = common_math_with_mixed(binary, &left_type, &right_type).unwrap_or(final_type);
     let final_type = integer_division(binary, &left_type, &right_type).unwrap_or(final_type);
     let final_type = benevolent_operand(binary, &left_type, &right_type, final_type);
+    let final_type = if matches!(binary.operator, BinaryOperator::Exponentiation(_)) {
+        benevolent_power(&left_type, &right_type, final_type)
+    } else {
+        final_type
+    };
 
     assign_arithmetic_type(artifacts, final_type, binary);
 
@@ -1070,7 +1078,7 @@ fn integer_overflow_result(op: &BinaryOperator<'_>, left: TInteger, right: TInte
     Some(TInteger::from_bounds(minimum, maximum))
 }
 
-/// `int ** int` is a float when the exponent is negative or the result overflows.
+/// `int ** int`: a constant, an int range, or `int` and `float` (see `benevolent_power()`).
 pub(crate) fn integer_power_result(base: TInteger, exponent: TInteger) -> Vec<TAtomic> {
     if let (Some(base), Some(exponent)) = (base.get_literal_value(), exponent.get_literal_value()) {
         let value = (base as f64).powf(exponent as f64);
@@ -1082,11 +1090,61 @@ pub(crate) fn integer_power_result(base: TInteger, exponent: TInteger) -> Vec<TA
         }];
     }
 
-    match exponent.get_bounds() {
-        (Some(minimum), _) if minimum >= 0 => vec![TAtomic::Scalar(TScalar::int())],
-        (_, Some(maximum)) if maximum < 0 => vec![TAtomic::Scalar(TScalar::float())],
-        _ => vec![TAtomic::Scalar(TScalar::int()), TAtomic::Scalar(TScalar::float())],
+    // ExponentiateHelper::exponentiateConstantScalar() and IntegerRangeType::exponentiate(): with a range on either
+    // side (the other a range or a constant), the lower bounds and the upper bounds raised to each other give an
+    // int range unless one of them is a float.
+    let bounded = |integer: TInteger| !integer.is_unspecified() && !integer.is_unspecified_literal();
+    if bounded(base) && bounded(exponent) {
+        let power = |base: Option<i64>, exponent: Option<i64>| base.zip(exponent).map(|(b, e)| php_int_pow(b, e));
+        let (base_min, base_max) = base.get_bounds();
+        let (exponent_min, exponent_max) = exponent.get_bounds();
+        match (power(base_min, exponent_min), power(base_max, exponent_max)) {
+            (Some(None), _) | (_, Some(None)) | (None, None) => {}
+            (Some(Some(min)), Some(Some(max))) if min > max => return vec![TAtomic::Never],
+            (min, max) => {
+                return vec![TAtomic::Scalar(TScalar::Integer(TInteger::from_bounds(min.flatten(), max.flatten())))];
+            }
+        }
     }
+
+    // ExponentiateHelper::exponentiate(): an exponent of 0 gives 1 and an exponent of 1 gives the base
+    match exponent {
+        TInteger::Literal(0) => return vec![TAtomic::Scalar(TScalar::literal_int(1))],
+        TInteger::Literal(1) => return vec![TAtomic::Scalar(TScalar::Integer(base))],
+        _ => {}
+    }
+
+    // ExponentiateHelper::exponentiate(): otherwise the benevolent `(float|int)`
+    vec![TAtomic::Scalar(TScalar::int()), TAtomic::Scalar(TScalar::float())]
+}
+
+/// PHP's `int ** int`: `None` when the result is a float (a negative exponent or an overflow).
+fn php_int_pow(base: i64, exponent: i64) -> Option<i64> {
+    if exponent < 0 {
+        return None;
+    }
+    match base {
+        0 => Some(i64::from(exponent == 0)),
+        1 => Some(1),
+        -1 => Some(if exponent % 2 == 0 { 1 } else { -1 }),
+        _ => u32::try_from(exponent).ok().and_then(|exponent| base.checked_pow(exponent)),
+    }
+}
+
+/// ExponentiateHelper::exponentiate(): an int raised to an int that no range or constant covers is the benevolent
+/// union `(float|int)`.
+pub(crate) fn benevolent_power(left_type: &TUnion, right_type: &TUnion, mut result: TUnion) -> TUnion {
+    let integers = |t: &TUnion| t.types.iter().all(|a| matches!(a, TAtomic::Scalar(TScalar::Integer(_))));
+    let has = |predicate: fn(&TAtomic) -> bool| result.types.iter().any(predicate);
+    if integers(left_type)
+        && integers(right_type)
+        && has(|a| matches!(a, TAtomic::Scalar(TScalar::Integer(i)) if i.is_unspecified()))
+        && has(|a| matches!(a, TAtomic::Scalar(TScalar::Float(f)) if f.is_general()))
+    {
+        result.set_ignore_nullable_issues(true);
+        result.set_ignore_falsable_issues(true);
+    }
+    result
 }
 
 fn calculate_int_arithmetic(op: &BinaryOperator<'_>, left: TInteger, right: TInteger) -> Option<TInteger> {

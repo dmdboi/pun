@@ -4,6 +4,7 @@ use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::union::TUnion;
 
+use crate::expression::binary::arithmetic::benevolent_power;
 use crate::expression::binary::arithmetic::integer_power_result;
 use crate::plugin::context::InvocationInfo;
 use crate::plugin::context::ProviderContext;
@@ -67,7 +68,7 @@ impl FunctionReturnTypeProvider for PowProvider {
             }
         }
 
-        (!result.is_empty()).then(|| TUnion::from_vec(result))
+        (!result.is_empty()).then(|| benevolent_power(&base, &exponent, TUnion::from_vec(result)))
     }
 }
 

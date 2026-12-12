@@ -1,0 +1,56 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 7
+    },
+    "files": {
+        "power.php": {
+            "errors": 7,
+            "messages": [
+                {
+                    "message": "Method Repro\\Power::upperBound() should return string but returns int<min, 1000000>.",
+                    "line": 28,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Power::negativeExponent() should return string but returns (float|int).",
+                    "line": 34,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Power::rangeBase() should return string but returns int<-8, 27>.",
+                    "line": 40,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Power::exponentOne() should return string but returns int.",
+                    "line": 51,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Power::exponentZero() should return string but returns int.",
+                    "line": 56,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Parameter #2 $num2 of function intdiv expects int, float given.",
+                    "line": 61,
+                    "ignorable": true,
+                    "identifier": "argument.type"
+                },
+                {
+                    "message": "Method Repro\\Power::powFunction() should return string but returns (float|int).",
+                    "line": 66,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                }
+            ]
+        }
+    },
+    "errors": []
+}
