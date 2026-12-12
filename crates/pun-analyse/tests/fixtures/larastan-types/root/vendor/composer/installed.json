@@ -9470,6 +9470,25 @@
                     ]
                 }
             }
+        },
+        {
+            "name": "pun/vendor-view-namespaces",
+            "version": "1.0.0",
+            "version_normalized": "1.0.0.0",
+            "type": "library",
+            "install-path": "../pun/vendor-view-namespaces",
+            "autoload": {
+                "psr-4": {
+                    "PunVendorViewNamespaces\\": "src/"
+                }
+            },
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "PunVendorViewNamespaces\\ViewNamespacesServiceProvider"
+                    ]
+                }
+            }
         }
     ],
     "dev": true,

@@ -74,6 +74,10 @@
 //! Type/PunPackageViewsTest.json (`namespace::view` names a provider registers with `loadViewsFrom()`, here
 //! root/vendor/orchestra/testbench-core/laravel/app/Providers/PunViewsServiceProvider.php) has its errors from PHPStan
 //! 2.3.7 with Larastan 3.15.0 at level 8 in a Laravel 13 app whose registered provider loads the same views.
+//! Type/PunViewNamespacesTest.json (view namespaces a discovered package's provider adds from a config array, as
+//! Livewire does with `component_namespaces`: root/vendor/pun/vendor-view-namespaces, its package config and the
+//! skeleton's published `config/punpublished.php` replacing one of them) has its errors from PHPStan 2.4.0 with
+//! Larastan 3.16.0 at level 8 in a Laravel 13.46.0 app with the same package, config and views.
 //! Type/PunTestbenchViewsTest.json (views of a provider that root/testbench.yaml lists, beside one it doesn't, both in
 //! root/tests/application/app/Providers) has its errors from PHPStan 2.4.0 with Larastan 3.16.0 and Testbench 11 at
 //! level 6 in a package analysed from its own root with the same providers and views.

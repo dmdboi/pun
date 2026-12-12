@@ -1,0 +1,35 @@
+{
+    "test": "Type/PunViewNamespacesTest",
+    "configs": [
+        "tests/Type/data/config-with-migrations.neon"
+    ],
+    "cases": [
+        {
+            "file": "tests/Type/data/pun-view-namespaces.php",
+            "declares": [
+                "punviewnamespaces\\views"
+            ],
+            "asserts": [],
+            "errors": [
+                {
+                    "line": 14,
+                    "identifier": "argument.type",
+                    "message": "Parameter #1 $view of function view expects view-string|null, string given.",
+                    "tip": null
+                },
+                {
+                    "line": 19,
+                    "identifier": "argument.type",
+                    "message": "Parameter #1 $view of function view expects view-string|null, string given.",
+                    "tip": null
+                },
+                {
+                    "line": 29,
+                    "identifier": "argument.type",
+                    "message": "Parameter #1 $view of function view expects view-string|null, string given.",
+                    "tip": null
+                }
+            ]
+        }
+    ]
+}

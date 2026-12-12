@@ -88,10 +88,122 @@ fn hints(root: &Path) -> std::sync::Arc<Vec<(String, Vec<PathBuf>)>> {
                         None => hints.push((namespace, vec![vendor, path])),
                     }
                 }
+                for (namespace, path) in config_namespaces(root, dir, &code) {
+                    match hints.iter_mut().find(|(n, _)| *n == namespace) {
+                        Some((_, paths)) => paths.push(path),
+                        None => hints.push((namespace, vec![path])),
+                    }
+                }
             }
             std::sync::Arc::new(hints)
         })
         .clone()
+}
+
+/// `foreach (config('file.key', []) as $namespace => $location)`, the loop LivewireServiceProvider::bootFeatures()
+/// registers its `component_namespaces` with, each through `app('view')->addNamespace($namespace, $location)`.
+static CONFIG_NAMESPACES: LazyLock<pcre2::bytes::Regex> = LazyLock::new(|| {
+    preg_compile(
+        r#"/foreach\s*\(\s*config\(\s*(['"])([\w-]+)\.([\w.-]+)\1\s*(?:,\s*\[\s*\]\s*)?\)\s*as\s*\$(\w+)\s*=>\s*\$(\w+)\s*\)/"#,
+    )
+    .expect("config namespaces pattern")
+});
+
+/// The view namespaces a provider adds from a config array of `namespace => directory`, as the booted app has them:
+/// the config file the app publishes replaces the package's key (ServiceProvider::mergeConfigFrom() merges only the
+/// top level), and View::addNamespace() is skipped for a directory that does not exist.
+fn config_namespaces(root: &Path, dir: &Path, code: &[u8]) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    for loop_ in CONFIG_NAMESPACES.captures_iter(code).flatten() {
+        let text = |i: usize| String::from_utf8_lossy(&loop_[i]).into_owned();
+        let call = format!("app('view')->addNamespace(${}, ${})", text(4), text(5));
+        if !code.windows(call.len()).any(|w| w == call.as_bytes()) {
+            continue;
+        }
+        let (file, key) = (format!("{}.php", text(2)), text(3));
+        let keys: Vec<&str> = key.split('.').collect();
+        let app = config_array(&root.join("config").join(&file), root, &keys);
+        let Some(entries) =
+            app.or_else(|| config_array(&dir.join("../config").join(&file), root, &keys))
+        else {
+            continue;
+        };
+        found.extend(entries.into_iter().filter(|(_, path)| path.is_dir()));
+    }
+    found
+}
+
+/// The `string => path` entries of the array at `keys` in the array a config file returns, `None` when the file
+/// lacks the key. A path is a literal or `resource_path()` / `base_path()` of one.
+fn config_array(path: &Path, root: &Path, keys: &[&str]) -> Option<Vec<(String, PathBuf)>> {
+    fn string(e: &Expression) -> Option<String> {
+        match e {
+            Expression::Literal(Literal::String(s)) => {
+                Some(String::from_utf8_lossy(s.value?).into_owned())
+            }
+            _ => None,
+        }
+    }
+    fn get<'e, 'arena>(e: &'e Expression<'arena>, key: &str) -> Option<&'e Expression<'arena>> {
+        let elements = match e {
+            Expression::Array(a) => &a.elements,
+            Expression::LegacyArray(a) => &a.elements,
+            _ => return None,
+        };
+        elements.iter().find_map(|element| match element {
+            ArrayElement::KeyValue(kv) if string(kv.key).as_deref() == Some(key) => Some(kv.value),
+            _ => None,
+        })
+    }
+    let file = read(path, FileType::Host).ok().flatten()?;
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, &file);
+    let mut value = program.statements.iter().find_map(|s| match s {
+        Statement::Return(r) => r.value,
+        _ => None,
+    })?;
+    for key in keys {
+        value = get(value, key)?;
+    }
+    let elements = match value {
+        Expression::Array(a) => &a.elements,
+        Expression::LegacyArray(a) => &a.elements,
+        _ => return Some(Vec::new()),
+    };
+    let mut entries = Vec::new();
+    for element in elements {
+        let ArrayElement::KeyValue(kv) = element else {
+            continue;
+        };
+        let Some(namespace) = string(kv.key) else {
+            continue;
+        };
+        let directory = match kv.value {
+            Expression::Call(Call::Function(call)) => {
+                let Expression::Identifier(id) = call.function else {
+                    continue;
+                };
+                let base = match id.value().strip_prefix(b"\\").unwrap_or(id.value()) {
+                    b"resource_path" => root.join("resources"),
+                    b"base_path" => root.to_path_buf(),
+                    _ => continue,
+                };
+                match call.argument_list.arguments.first() {
+                    Some(Argument::Positional(a)) => match string(a.value) {
+                        Some(rest) => base.join(rest.trim_start_matches(['/', '\\'])),
+                        None => continue,
+                    },
+                    _ => base,
+                }
+            }
+            other => match string(other) {
+                Some(path) => PathBuf::from(path),
+                None => continue,
+            },
+        };
+        entries.push((namespace, directory));
+    }
+    Some(entries)
 }
 
 impl Finder {

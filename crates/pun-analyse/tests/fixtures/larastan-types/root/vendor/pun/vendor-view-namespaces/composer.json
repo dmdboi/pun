@@ -1,0 +1,15 @@
+{
+    "name": "pun/vendor-view-namespaces",
+    "autoload": {
+        "psr-4": {
+            "PunVendorViewNamespaces\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "PunVendorViewNamespaces\\ViewNamespacesServiceProvider"
+            ]
+        }
+    }
+}
