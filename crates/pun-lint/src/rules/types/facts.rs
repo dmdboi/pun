@@ -33,7 +33,7 @@ use mago_prelude::Prelude;
 use mago_span::HasSpan;
 use mago_syntax::cst::{
     Access, BinaryOperator, Call, ClassLikeConstantSelector, ClassLikeMemberSelector, Expression,
-    FunctionCall, Literal, Node, Program, Sequence, Trivia, TriviaKind, UnaryPrefixOperator,
+    FunctionCall, Hint, Literal, Node, Program, Sequence, Trivia, TriviaKind, UnaryPrefixOperator,
     Variable,
 };
 use mago_syntax::parser::parse_file;
@@ -1039,10 +1039,38 @@ impl Facts {
                 }
             }
         }
+        // PHPStan's native type of a closure parameter is its declaration (a builtin's native
+        // `callable` passes no parameter types), so an offset of an `array` or untyped closure
+        // parameter is mixed natively, though the analyser infers its shape from the call.
+        any_node(Node::Program(program), &mut |n| {
+            let parameters = match n {
+                Node::Closure(c) => &c.parameter_list.parameters,
+                Node::ArrowFunction(f) => &f.parameter_list.parameters,
+                _ => return,
+            };
+            let names: Vec<&[u8]> = (parameters.iter())
+                .filter(|p| p.hint.as_ref().is_none_or(|h| matches!(h, Hint::Array(_))))
+                .map(|p| p.variable.name)
+                .collect();
+            if names.is_empty() {
+                return;
+            }
+            any_node(n, &mut |a| {
+                if let Node::ArrayAccess(a) = a
+                    && let Expression::Variable(Variable::Direct(v)) = a.array
+                    && names.contains(&v.name)
+                {
+                    untyped.insert((a.span().start.offset, a.span().end.offset));
+                }
+            });
+        });
         if !untyped.is_empty() {
             let mut around = Vec::new();
             any_node(Node::Program(program), &mut |n| match n {
                 Node::Parenthesized(p) => around.push((p.span(), false, vec![p.expression])),
+                Node::Binary(b) if b.operator.is_null_coalesce() => {
+                    around.push((b.span(), false, vec![b.lhs, b.rhs]));
+                }
                 Node::Conditional(c) => around.push((
                     c.span(),
                     false,
