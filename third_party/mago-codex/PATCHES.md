@@ -1586,3 +1586,14 @@ expansion resolved back to `static_obj` with the same parameters and overflowed 
 `resolve_special_class_names()` and `resolve_static_type()` now report when `type_parameters` were copied from
 `static_obj`, and `expand_or_fill_type_parameters()` skips re-expanding those copied arguments while still expanding any
 trailing omitted defaults it fills. `crates/pun-analyse/tests/morph_to_this.rs` covers it against PHPStan 2.3.7.
+
+## A sealed list compares by its known elements
+
+`ttype/comparator/array_comparator.rs` `key_and_value_types()`: a list's key type is `int<0, max>` even when the list is
+sealed (`array{T}`: known elements and a `never` element type). Checked against `array<RK, RV>` with a narrower bound
+key, `array{Token}` was not contained in `array<0, Token>`, so array_splice()'s `@param-out` conditional
+(`$replacement is array<ReplacementKey, ReplacementValue> ? ...`) resolved to both branches and a `list<Token>` property
+spliced in a loop became a bare `list`, its elements mixed. PHPStan compares a constant array by its keys. A sealed
+list now has no general key type, as a keyed array without parameters, and its known elements are compared one by one.
+`crates/pun-analyse/tests/splice_list_property.rs` covers it, with keyed-array and non-matching-list controls, against
+PHPStan 2.3.5.

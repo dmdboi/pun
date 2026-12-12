@@ -250,6 +250,8 @@ mod single_call_arguments;
 mod soap_client;
 mod source_aliases;
 mod spread_iterable;
+
+mod splice_list_property;
 mod sprintf_literal_strings;
 mod statements;
 mod static_of_fewer_templates;

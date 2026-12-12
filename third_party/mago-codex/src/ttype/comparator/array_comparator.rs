@@ -27,6 +27,11 @@ fn has_required_known_entry(array: &TArray) -> bool {
 
 fn key_and_value_types(array: &TArray) -> (Option<Cow<'_, TUnion>>, Cow<'_, TUnion>) {
     match array {
+        // Pun: a sealed list (`array{T}`) has only its known keys, which are compared one by one, as for a keyed
+        // array without parameters; `int<0, max>` would keep `array{T}` out of `array<0, T>`
+        TArray::List(list) if list.element_type.is_never() && list.known_elements.is_some() => {
+            (None, Cow::Borrowed(list.element_type.as_ref()))
+        }
         TArray::List(list) => (
             Some(Cow::Owned(wrap_atomic(TAtomic::Scalar(TScalar::Integer(TInteger::non_negative()))))),
             Cow::Borrowed(list.element_type.as_ref()),
