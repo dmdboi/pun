@@ -1,11 +1,16 @@
 //! Rector 2.8.4's `RemoveReflectionSetAccessibleCallsRector`.
 
-use mago_syntax::cst::{Call, ClassLikeMemberSelector, Expression, Node, NodeKind, Statement};
+use mago_codex::ttype::atomic::{TAtomic, object::TObject};
+use mago_syntax::cst::{
+    Argument, Call, ClassLikeMemberSelector, Expression, Literal, Node, NodeKind, Statement,
+    Variable,
+};
 
 use crate::problem::Safety;
 use crate::rules::support::statement_edits::{enclosing, remove};
 use crate::rules::support::values::is_object_of;
-use crate::syntax::node_span;
+use crate::rules::types::facts::facts;
+use crate::syntax::{node_span, unparenthesize};
 use crate::{Context, Report, Rule};
 
 pub struct NoReflectionSetAccessible;
@@ -42,9 +47,22 @@ impl Rule for NoReflectionSetAccessible {
         if !name.value.eq_ignore_ascii_case(b"setAccessible") {
             return;
         }
+        // Removing the statement also removes argument evaluation.
+        let [Argument::Positional(argument)] = call.argument_list.arguments.as_slice() else {
+            return;
+        };
+        if argument.ellipsis.is_some()
+            || !matches!(
+                unparenthesize(argument.value),
+                Expression::Literal(Literal::True(_) | Literal::False(_))
+            )
+        {
+            return;
+        }
         let at = node_span(call).start;
         if !is_object_of(ancestors, call.object, "ReflectionProperty", at)
             && !is_object_of(ancestors, call.object, "ReflectionMethod", at)
+            && !is_inferred_reflection(ctx, call.object)
         {
             return;
         }
@@ -56,4 +74,19 @@ impl Rule for NoReflectionSetAccessible {
             remove(ctx, &list, &[index]),
         ));
     }
+}
+
+fn is_inferred_reflection(ctx: &Context<'_>, object: &Expression<'_>) -> bool {
+    // Only extend the rule to variables: evaluating a receiver can have side effects.
+    let object = unparenthesize(object);
+    if !matches!(object, Expression::Variable(Variable::Direct(_))) {
+        return false;
+    }
+    let facts = facts(ctx);
+    let Some(ty) = facts.native_type(node_span(object)) else {
+        return false;
+    };
+    matches!(ty.types.as_ref(), [TAtomic::Object(TObject::Named(class))]
+        if class.name.as_bytes().eq_ignore_ascii_case(b"ReflectionProperty")
+            || class.name.as_bytes().eq_ignore_ascii_case(b"ReflectionMethod"))
 }
