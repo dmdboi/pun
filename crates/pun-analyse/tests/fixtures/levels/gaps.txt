@@ -581,7 +581,6 @@
 # an-types: too-wide returns where Mago's types differ (is_subclass_of() narrowing a class-string, a $_GET element)
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testBug8954
 # an-dead: NullCoalesceRule: Mago keeps no assigned offset as its own expression, narrows offsets differently (after `?? null` comparisons, `non-empty-array` after a write), and loses a property's type on the right side of `??=`
-4 Variables/NullCoalesceRuleTest::testBug13488
 4 Variables/NullCoalesceRuleTest::testBug13488Loose
 # array_combine()'s dynamic throw type extension (ValueError on PHP 8) is not read.
 3 Exceptions/ThrowsVoidMethodWithExplicitThrowPointRuleTest::testBug13642
@@ -654,8 +653,7 @@
 # the conditional holders of $count match `!empty($whereParts)` although one of the non-empty shapes has no $count
 1 Variables/IssetRuleTest::testBug6997
 4 Variables/IssetRuleTest::testBug6997
-# as in NullCoalesceRuleTest::testBug13488: Mago narrows a string-keyed offset differently
-4 Variables/IssetRuleTest::testBug13488
+# as in NullCoalesceRuleTest::testBug13488Loose: Mago narrows a string-keyed offset differently
 4 Variables/IssetRuleTest::testBug13488Loose
 # a list shape's `isset($list[3])` does not imply offset 2 (and offset 4 does not exclude 3), and a property's nested
 # offset is not remembered across the `!isset()` branch that assigns it

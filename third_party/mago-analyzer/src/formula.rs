@@ -201,8 +201,10 @@ where
             if !matches!(coalesce.operator, BinaryOperator::NullCoalesce(_)) {
                 return None;
             }
-            let v = literal(value)?;
-            if literal(coalesce.rhs) == Some(v) {
+            // Pun: TypeSpecifier::create() takes any compared type, so `($a ?? null) === $string` narrows too
+            if let Some(v) = literal(value)
+                && literal(coalesce.rhs) == Some(v)
+            {
                 return Some((coalesce, value, false));
             }
             disjoint(coalesce, value).then_some((coalesce, value, true))

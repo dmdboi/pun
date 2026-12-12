@@ -4202,7 +4202,10 @@ Each case was compared with PHPStan 2.3.5 on dev-null.sh, with and without bleed
 - `expression/binary/null_coalesce.rs`: the result stays benevolent when every member is a member of a benevolent
   side (`?string ?? __()` stays `(array|string)`), as TypeCombinator::union() keeps it.
 - `formula.rs`: `[]` is a constant value for CoalesceHandler's `($a ?? V) !== V`. A right side the left cannot be
-  narrows the left to `V` in the true context of `=== V`.
+  narrows the left to `V` in the true context of `=== V`. `V` need not be constant, as TypeSpecifier::create() takes
+  any compared type: `($a['k'] ?? null) === $string` narrows `$a` to the members with `'k'`.
+  `crates/pun-analyse/tests/coalesce_typed_comparison.rs` covers it, with the false branch, a nullable compared
+  value and a spread without a required key as controls, against PHPStan 2.3.5 and 2.4.0.
 - `reconciler/mod.rs` `add_negated_isset_parent_assertions()`: the falsey context of `isset($a['k'])` on a defined
   `$a` removes the alternatives of `$a` that surely have a non-null `'k'` (IssetHandler).
   `reconciler/simple_negated_assertion_reconciler.rs` drops an alternative whose key is not optional instead of
