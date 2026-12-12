@@ -5189,3 +5189,12 @@ on `$this->pending !== []`. MethodCallHandler and FuncCallHandler build the thro
 arguments and before the call invalidates what it may change, so the throw scopes now come from a snapshot taken
 before the clearing. `crates/pun-analyse/tests/catch_throw_scope.rs` covers it, with a property assigned the tokens as
 a control, against PHPStan 2.4.0.
+
+## Isset narrows the key of every offset in the chain
+
+`assertion.rs` (`Construct::Isset`): upstream adds `$key: InArray(<possible keys>)` only for the outermost offset of
+`isset($a[$key])`. PHPStan's `DefaultNarrowingHelper::createIssetTruthyChainTypes()` walks the whole chain, so
+`isset(self::WIDTHS[$type][$size])` also narrows `$type` to the keys of `self::WIDTHS`, and the read after it no
+longer reported `offsetAccess.notFound`. Each variable key in the chain now gets the same assertion under the same
+conditions; the false branch still narrows no key. `crates/pun-analyse/tests/nested_isset_keys.rs` covers it, with a
+false-branch and a literal-inner-key control, against PHPStan 2.3.5.
