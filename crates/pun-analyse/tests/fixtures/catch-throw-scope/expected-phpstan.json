@@ -1,0 +1,26 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 2
+    },
+    "files": {
+        "catch.php": {
+            "errors": 2,
+            "messages": [
+                {
+                    "message": "Result of && is always false.",
+                    "line": 23,
+                    "ignorable": true,
+                    "identifier": "booleanAnd.alwaysFalse"
+                },
+                {
+                    "message": "Strict comparison using !== between array{} and array{} will always evaluate to false.",
+                    "line": 23,
+                    "ignorable": true,
+                    "identifier": "notIdentical.alwaysFalse"
+                }
+            ]
+        }
+    },
+    "errors": []
+}

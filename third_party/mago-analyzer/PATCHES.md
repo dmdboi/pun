@@ -5179,3 +5179,13 @@ only when the callee's hasSideEffects() is yes. `callee_has_side_effects()` port
 `method_has_side_effects()`, a function when it returns void, is declared impure or is reflected with side effects,
 and never a closure, which has no callee reflection there. `crates/pun-analyse/tests/call_argument_invalidation.rs`
 covers it, with a void method on `$this` as a control, against PHPStan 2.4.0.
+
+## A call's throw point takes the scope from before the call's invalidation
+
+`invocation/post_process.rs` `post_invocation_metadata()` recorded a call's `variable_throw_scopes` after
+`clear_object_property_narrowings()`, so a catch after `$this->pending = []; try { $this->collect(); }` saw
+`$this->pending` as its declared `list<string>` and missed `booleanAnd.alwaysFalse` and `notIdentical.alwaysFalse`
+on `$this->pending !== []`. MethodCallHandler and FuncCallHandler build the throw point on the scope after the
+arguments and before the call invalidates what it may change, so the throw scopes now come from a snapshot taken
+before the clearing. `crates/pun-analyse/tests/catch_throw_scope.rs` covers it, with a property assigned the tokens as
+a control, against PHPStan 2.4.0.

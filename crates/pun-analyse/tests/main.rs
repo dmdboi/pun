@@ -53,6 +53,7 @@ mod callback_gather;
 mod called_on_types;
 mod capture_feedback;
 mod carbon;
+mod catch_throw_scope;
 mod chained_matches;
 mod class_constant_initializers;
 mod class_constants;

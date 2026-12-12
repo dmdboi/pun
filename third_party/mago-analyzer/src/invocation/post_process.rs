@@ -140,11 +140,14 @@ pub(crate) fn post_invocation_metadata<'ctx, 'arena, A>(
 where
     A: Arena,
 {
+    // MethodCallHandler and FuncCallHandler take the call's throw point from the scope after its arguments, before the
+    // call invalidates what it may change: a catch still sees `$this->pending` as it was when the call threw.
+    let throw_scope = block_context.flags.inside_try().then(|| block_context.variable_scope());
     clear_object_property_narrowings(context, block_context, invoication, this_variable);
 
     if block_context.flags.inside_try() && invoication.target.get_function_like_metadata().is_none() {
         artifacts.variable_throw_scopes.entry((invoication.span, VariableThrowKind::Implicit)).or_default()
-            .insert(mago_word::word(b"Throwable"), block_context.variable_scope());
+            .insert(mago_word::word(b"Throwable"), throw_scope.clone().unwrap_or_else(|| block_context.variable_scope()));
     }
     let Some(identifier) = invoication.target.get_function_like_identifier() else {
         return Ok(());
@@ -264,7 +267,7 @@ where
                         .variable_throw_scopes
                         .entry((invoication.span, VariableThrowKind::Declared))
                         .or_default()
-                        .insert(exception, block_context.variable_scope());
+                        .insert(exception, throw_scope.clone().unwrap_or_else(|| block_context.variable_scope()));
                 }
             }
         } else {
@@ -287,7 +290,7 @@ where
                     && metadata.parameters.iter().all(|parameter| parameter.flags.has_default() || parameter.flags.is_variadic());
                 if !exception_constructor && !no_argument_builtin {
                     artifacts.variable_throw_scopes.entry((invoication.span, VariableThrowKind::Implicit)).or_default()
-                        .insert(mago_word::word(b"Throwable"), block_context.variable_scope());
+                        .insert(mago_word::word(b"Throwable"), throw_scope.clone().unwrap_or_else(|| block_context.variable_scope()));
                 }
             }
 
@@ -344,7 +347,7 @@ where
                                     .variable_throw_scopes
                                     .entry((invoication.span, VariableThrowKind::Declared))
                                     .or_default()
-                                    .insert(exception, block_context.variable_scope());
+                                    .insert(exception, throw_scope.clone().unwrap_or_else(|| block_context.variable_scope()));
                             }
                         }
 
