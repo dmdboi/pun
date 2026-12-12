@@ -1,0 +1,38 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 4
+    },
+    "files": {
+        "printer.php": {
+            "errors": 4,
+            "messages": [
+                {
+                    "message": "Parameter #1 $item of method Repro\\Printer::strings() expects Closure(string): string, Closure(string): null given.",
+                    "line": 25,
+                    "ignorable": true,
+                    "identifier": "argument.type"
+                },
+                {
+                    "message": "Parameter #1 $item of method Repro\\Printer::strings() expects Closure(string): string, Closure(string): (int|null) given.",
+                    "line": 30,
+                    "ignorable": true,
+                    "identifier": "argument.type"
+                },
+                {
+                    "message": "Parameter #1 $item of method Repro\\Printer::strings() expects Closure(string): string, Closure(string): (int|null) given.",
+                    "line": 35,
+                    "ignorable": true,
+                    "identifier": "argument.type"
+                },
+                {
+                    "message": "Parameter #1 $item of method Repro\\Printer::strings() expects Closure(string): string, Closure(string): void given.",
+                    "line": 40,
+                    "ignorable": true,
+                    "identifier": "argument.type"
+                }
+            ]
+        }
+    },
+    "errors": []
+}

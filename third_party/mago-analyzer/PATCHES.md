@@ -5121,3 +5121,13 @@ operand returned `int` before the operator was looked at, so `chr(octdec($x) & 0
 it cannot grow between iterations: `&` now skips that shortcut. Other operators keep it.
 `crates/pun-analyse/tests/loop_bitwise_and.rs` covers it, with `|` and `>>` in a loop as controls, against PHPStan
 2.4.0.
+
+## An arrow function with a void body returns `void`
+
+`statement/function_like/mod.rs` `analyze_function_like()`: an arrow function's inferred return came from
+`handle_return_value()`, which records a void value as `null`, so `fn ($p) => $this->voidMethod($p)` was
+`Closure(string): null` and did not match a `Closure(string): void` parameter. As PHPStan's `ClosureTypeResolver`,
+which reads the body's `getKeepVoidType()`, the arrow function now records its body's keep-void type when that
+has an actual `void` arm (a raw `mixed` keeps the value type, as `ExpressionResult::getKeepVoidType()` does).
+`crates/pun-analyse/tests/arrow_void_return.rs` covers it, with a `null` body, a nullable call and a declared
+`?int` return as controls, against PHPStan 2.4.0.

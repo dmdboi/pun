@@ -416,7 +416,21 @@ where
                 let value_type =
                     artifacts.get_rc_expression_type(value).cloned().unwrap_or_else(|| Rc::new(get_mixed()));
 
+                let returns = artifacts.inferred_return_types.len();
                 handle_return_value(context, block_context, &mut artifacts, Some(value), value_type, value.span());
+
+                // ClosureTypeResolver: an arrow function returns its body's getKeepVoidType(), so a void call keeps
+                // `void` where handle_return_value() records `null`. ExpressionResult::getKeepVoidType() keeps the
+                // raw type only when it has an actual void arm, not for a raw `mixed`.
+                if artifacts.inferred_return_types.len() > returns
+                    && let Some(keep_void) = artifacts
+                        .get_keep_void_expression_type(value)
+                        .filter(|keep_void| keep_void.types.iter().any(TAtomic::is_void))
+                        .cloned()
+                    && let Some(last) = artifacts.inferred_return_types.last_mut()
+                {
+                    *last = Rc::new(keep_void);
+                }
             }
         }
     }
