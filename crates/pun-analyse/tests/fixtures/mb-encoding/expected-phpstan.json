@@ -1,0 +1,44 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 5
+    },
+    "files": {
+        "lexer.php": {
+            "errors": 5,
+            "messages": [
+                {
+                    "message": "Method Repro\\Lexer::nullEncoding() should return string but returns string|false.",
+                    "line": 30,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Lexer::unknownEncoding() should return string but returns string|false.",
+                    "line": 35,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Lexer::ord() should return string but returns int.",
+                    "line": 40,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Lexer::setEncoding() should return string but returns true.",
+                    "line": 45,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                },
+                {
+                    "message": "Method Repro\\Lexer::getEncoding() should return int but returns string.",
+                    "line": 50,
+                    "ignorable": true,
+                    "identifier": "return.type"
+                }
+            ]
+        }
+    },
+    "errors": []
+}

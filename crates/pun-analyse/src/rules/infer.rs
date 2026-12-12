@@ -255,6 +255,7 @@ fn observe_template_arguments<'arena>(
     let mut registry = super::return_types::registry(&file.contents, names, extensions);
     super::regex_shapes::register(&mut registry, php_version);
     registry.register_function_provider(super::ini_get::IniGet { php_version });
+    registry.register_function_provider(super::mb_encoding::MbEncoding { php_version });
     let mut settings = settings.clone();
     settings.template_arguments = TemplateArgumentMode::Observe;
     settings.call_scope_observations = Vec::new();
@@ -328,6 +329,7 @@ fn analyse_observed(run: &Run<'_, '_>, observed: Observed<'_>) -> Inferred {
     let mut registry = super::return_types::registry(&file.contents, names, extensions);
     super::regex_shapes::register(&mut registry, php_version);
     registry.register_function_provider(super::ini_get::IniGet { php_version });
+    registry.register_function_provider(super::mb_encoding::MbEncoding { php_version });
     let found = Arc::new(Mutex::new(Found {
         allowed: if observe_variables {
             variables::allowed_expressions(program)

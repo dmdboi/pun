@@ -57,6 +57,7 @@ mod internal;
 mod internal_usage;
 mod invalid_throws;
 mod larastan;
+mod mb_encoding;
 mod members;
 mod method_callable;
 mod method_reflection;
