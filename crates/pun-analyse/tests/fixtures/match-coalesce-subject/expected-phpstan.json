@@ -1,0 +1,20 @@
+{
+    "totals": {
+        "errors": 0,
+        "file_errors": 1
+    },
+    "files": {
+        "match.php": {
+            "errors": 1,
+            "messages": [
+                {
+                    "message": "Offset 'n' might not exist on array{type: string, n: int}|null.",
+                    "line": 25,
+                    "ignorable": true,
+                    "identifier": "offsetAccess.notFound"
+                }
+            ]
+        }
+    },
+    "errors": []
+}

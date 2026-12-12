@@ -160,6 +160,7 @@ mod local_coalesce_declaration_effects;
 mod loop_bitwise_and;
 mod magic_return_types;
 mod mago;
+mod match_coalesce_subject;
 mod match_subject_reads;
 mod mb_encoding;
 mod method_accessories;

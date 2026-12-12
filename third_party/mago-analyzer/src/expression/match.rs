@@ -356,6 +356,12 @@ where
             self.context.codebase,
         )
         .is_some();
+        // MatchHandler specifies each arm as `$subject === $condition` on the subject itself: `$a['k'] ?? ''` matching
+        // a value other than its default proves `$a['k']` is set.
+        let subject_is_coalesce = matches!(
+            unwrap_expression(self.stmt.expression),
+            Expression::Binary(binary) if binary.operator.is_null_coalesce()
+        );
         let mut earlier_strings: HashSet<&[u8]> = HashSet::default();
         for (i, expression_arm) in expression_arms.iter().enumerate() {
             is_exhaustive = is_exhaustive || {
@@ -384,7 +390,9 @@ where
             let apply_original_subject_assertions = if assignment_target.is_some() {
                 narrows_assignment_target
             } else {
-                subject_queries_type || (can_apply_original_subject_assertions && has_boolean_literal_conditions)
+                subject_queries_type
+                    || subject_is_coalesce
+                    || (can_apply_original_subject_assertions && has_boolean_literal_conditions)
             };
             let (arm_status, new_else_clauses, new_original_else_clauses) = self.analyze_expression_arm(
                 &subject_for_conditions,

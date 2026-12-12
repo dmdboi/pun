@@ -5150,3 +5150,13 @@ unreachable and left `$hex` true. As `ConditionalExpressionHolderRecipe::evaluat
 type, the check now reads the guard through `reconciler::get_scope_type_for_key()`, which falls back to the offset or
 property path's value. `crates/pun-analyse/tests/conjunction_offset_guard.rs` covers it, with a `$s === null` guard
 that still narrows, against PHPStan 2.4.0.
+
+## A match on a coalesce applies each arm to the coalesce itself
+
+`expression/match.rs` `MatchAnalyzer::analyze()` applied an arm's condition to the original subject only for a
+`gettype()`/`get_class()` subject or boolean-literal arms, so a subject with no expression id such as
+`$address['type'] ?? ''` was narrowed only through the synthetic `$-tmp-match-` variable, and a `'num'` arm left
+`?array` nullable. MatchHandler specifies each arm as `$subject === $condition` on the subject itself, so a coalesce
+subject now always takes its original subject assertions: an arm other than the default proves the left side is set.
+`crates/pun-analyse/tests/match_coalesce_subject.rs` covers it, with the default's own arm as a control, against
+PHPStan 2.4.0.
