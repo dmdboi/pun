@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::symbol::SymbolKind;
 use mago_span::Span;
-use pun_phpstan::phpdoc::{self, Node};
+use pun_phpstan::phpdoc::{self, Node, TagValue};
 use pun_phpstan::resolve::{Scope, resolve_in};
 use pun_phpstan::symbols;
 use pun_phpstan::types::{Level, NeverKind, Type};
@@ -67,20 +67,6 @@ fn identifier(bytes: &[u8]) -> Option<&[u8]> {
     (i > 0).then(|| &bytes[..i])
 }
 
-fn alias_value(value: &[u8]) -> Option<AliasTag> {
-    let name = identifier(value)?;
-    let rest = value[name.len()..].trim_ascii_start();
-    let rest = rest.strip_prefix(b"=").unwrap_or(rest).trim_ascii_start();
-    let node = match phpdoc::parse_prefix(rest) {
-        Ok((node, end)) if rest[end..].trim_ascii().is_empty() => Some(node),
-        _ => None,
-    };
-    Some(AliasTag {
-        name: String::from_utf8_lossy(name).into_owned(),
-        node,
-    })
-}
-
 fn import_value(value: &[u8], scope: &NameScope) -> Option<ImportTag> {
     let alias = identifier(value)?;
     let rest = value[alias.len()..].trim_ascii_start();
@@ -119,12 +105,19 @@ const ALIAS_TAGS: [&str; 5] = [
 ];
 
 fn alias_doc(c: &Checker, k: &ClassLikeMetadata, scope: NameScope) -> Option<AliasDoc> {
-    let (_, entry) = c.doc_before(k.span.file_id, k.span.start.offset)?;
+    let (raw, entry) = c.doc_before(k.span.file_id, k.span.start.offset)?;
     let tags = &entry.tags;
+    // phpdoc-parser's parseTypeAliasTagValue: the type ends at the end of its line, and the
+    // lines after it are text, not part of the alias
+    let phpdoc = phpdoc::tags(raw).unwrap_or_default();
     let mut aliases = Vec::new();
     for kind in ["@phan-type", "@psalm-type", "@phpstan-type"] {
-        for (_, value) in tags.iter().filter(|(t, _)| t == kind) {
-            if let Some(tag) = alias_value(value) {
+        for tag in phpdoc.iter().filter(|t| t.name == kind) {
+            if let TagValue::TypeAlias(name, ty) = &tag.value {
+                let tag = AliasTag {
+                    name: name.clone(),
+                    node: ty.as_ref().ok().cloned(),
+                };
                 upsert(&mut aliases, |a: &AliasTag| &a.name, tag);
             }
         }

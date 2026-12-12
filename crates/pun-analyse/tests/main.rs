@@ -270,6 +270,7 @@ mod trait_override_chains;
 mod trait_type_aliases;
 mod trait_use_templates;
 mod try_certainty;
+mod type_alias_description;
 mod type_coverage;
 mod undefined_offset_writes;
 mod unknown_class_property;
