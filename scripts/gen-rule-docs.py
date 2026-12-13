@@ -488,6 +488,7 @@ def translation(tool: str) -> str:
 | --- | --- |
 | `preset: laravel` or `psr12` | `[format] preset = \"laravel\"` or `\"psr12\"` |
 | `preset: per`, and `@PER-CS` rule sets | Explicit rules over the `empty` format preset |
+| `@autoPHPMigration`, `@autoPHPMigration:risky` | The rules of the `@PHPxxMigration` set for the lowest PHP version `composer.json` requires, as PHP-CS-Fixer picks it |
 | `preset: symfony` | Not supported: `pun migrate` stops with an error |
 | `rules` | `[format.rules]` for layout, and `[lint.rules]` at `\"error\"` for code edits |
 | Rule options | Pun option names and values, on each rule page |

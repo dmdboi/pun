@@ -1826,6 +1826,81 @@ files = ["*tests/Support/TestCase.php*", '*a\[1\]\*.php*', "**/*Controller.php",
         );
     }
 
+    /// Pint resolves `@autoPHPMigration` to the `@PHPxxMigration` set of the lowest PHP `composer.json` allows: with
+    /// `^8.4` it is `@PHP8x4Migration`, whose `method_argument_space` (`after_heredoc` alone, so the default
+    /// `ensure_fully_multiline`) replaces the laravel preset's and which adds `new_expression_parentheses`; with
+    /// `^8.3` it is `@PHP8x3Migration`, without `new_expression_parentheses` (PHP-CS-Fixer's `RuleSet` in a project
+    /// with each composer.json).
+    #[test]
+    fn resolves_auto_php_migration_from_composer() {
+        let migrate = |php: &str, rules: &str| {
+            let composer = match php {
+                "" => "{}".to_string(),
+                v => format!(r#"{{"require":{{"php":"{v}"}}}}"#),
+            };
+            let pint = format!(r#"{{"preset":"laravel","rules":{{{rules}}}}}"#);
+            let d = dir(&[("pint.json", &pint), ("composer.json", &composer)]);
+            from_pint(&d.join("pint.json"), &d, None, &|_| true).map(|m| (m.toml, m.unsupported))
+        };
+        let (toml, unsupported) = migrate("^8.4", r#""@autoPHPMigration":true"#).unwrap();
+        assert_eq!(unsupported, [] as [std::string::String; 0]);
+        let c = from_toml(&dir(&[]), &format!("[php]\nversion = \"8.4\"\n{toml}")).unwrap();
+        let rule = |name: &str| c.rules.iter().find(|r| r.name == name).map(|r| &r.options);
+        assert_eq!(rule("new_expression_parentheses"), Some(&Value::Null));
+        assert_eq!(
+            rule("method_argument_space"),
+            Some(&json!({"after_heredoc": true}))
+        );
+        assert_eq!(
+            rule("nullable_type_declaration_for_default_null_value"),
+            Some(&Value::Null)
+        );
+        let (lower, _) = migrate("^8.3", r#""@autoPHPMigration":true"#).unwrap();
+        let c = from_toml(&dir(&[]), &format!("[php]\nversion = \"8.4\"\n{lower}")).unwrap();
+        let names = names(&c.rules);
+        assert!(!names.contains(&"new_expression_parentheses"), "{lower}");
+        assert!(
+            names.contains(&"simple_to_complex_string_variable"),
+            "{lower}"
+        );
+        assert_eq!(
+            lower,
+            migrate("^8.4", r#""@PHP8x3Migration":true"#).unwrap().0
+        );
+        let (risky, _) = migrate("^8.4", r#""@autoPHPMigration:risky":true"#).unwrap();
+        assert!(
+            risky.contains("\"style/no-alias-function\" = { sets = [\"@all\"] }\n")
+                && risky.ends_with(concat!(
+                    "\"style/prefer-readonly-keyword\" = \"error\"\n",
+                    "\"style/prefer-class-keyword-on-object\" = \"error\"\n",
+                    "\"style/prefer-str-contains\" = \"error\"\n",
+                    "\"style/no-php4-constructor\" = \"error\"\n",
+                    "\"style/no-redundant-final\" = \"error\"\n",
+                    "\"style/require-implode-separator\" = \"error\"\n",
+                    "\"style/prefer-arrow-function\" = \"error\"\n",
+                    "\"types/add-void-return-type\" = \"error\"\n",
+                    "\"style/prefer-dirname-levels\" = \"error\"\n",
+                    "\"statements/require-strict-types\" = \"error\"\n",
+                    "\"strings/no-non-printable-character\" = \"error\"\n",
+                    "\"style/prefer-random-int\" = { replacements = { mt_getrandmax = \"getrandmax\", mt_rand = \"random_int\", mt_srand = \"srand\", rand = \"random_int\" } }\n",
+                    "\"style/prefer-pow-operator\" = \"error\"\n",
+                )),
+            "{risky}"
+        );
+        assert_eq!(
+            migrate("", r#""@autoPHPMigration":true"#)
+                .unwrap_err()
+                .to_string(),
+            "Cannot detect PHP version from \"composer.json\"."
+        );
+        assert_eq!(
+            migrate("^5.3", r#""@autoPHPMigration:risky":false"#)
+                .unwrap_err()
+                .to_string(),
+            "No migration set found feasible for @autoPHPMigration:risky (PHP 5.3)."
+        );
+    }
+
     #[test]
     fn expands_per() {
         let m = pint(r#"{"preset":"per"}"#);

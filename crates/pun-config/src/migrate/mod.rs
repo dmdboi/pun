@@ -132,9 +132,52 @@ pub fn from_pint(path: &Path, root: &Path, preset: Option<&str>, runs: Runs) -> 
             bail!("[{name}] {what} Other values are not allowed.{null}");
         }
     }
+    let rules = auto_php_migration(rules, root)?;
     let keys = finder(&pint, Some(root));
     let off = disabled(pint.get("rules").and_then(Value::as_object));
     write(preset, rule_set(rules)?, &off, keys, vec![], runs)
+}
+
+/// PHP-CS-Fixer's `@autoPHPMigration` and `@autoPHPMigration:risky` (its `AutomaticMigrationSetTrait`), each replaced
+/// by the newest `@PHP<major>x<minor>Migration` set of the same riskiness that the lowest PHP `composer.json` allows
+/// reaches.
+fn auto_php_migration(rules: Map<String, Value>, root: &Path) -> Result<Map<String, Value>> {
+    if !rules.keys().any(|k| k.starts_with("@autoPHPMigration")) {
+        return Ok(rules);
+    }
+    let lowest = (crate::composer::detect(root)?.php).and_then(|p| p.lowest);
+    let sets: Map<String, Value> = serde_json::from_str(crate::SETS).unwrap();
+    let mut out = Map::new();
+    for (name, v) in rules {
+        let risky = match name.as_str() {
+            "@autoPHPMigration" => "Migration",
+            "@autoPHPMigration:risky" => "Migration:risky",
+            _ => {
+                out.insert(name, v);
+                continue;
+            }
+        };
+        let php = lowest.context("Cannot detect PHP version from \"composer.json\".")?;
+        let set = (sets.keys())
+            .filter_map(|s| {
+                let (major, minor) = s
+                    .strip_prefix("@PHP")?
+                    .strip_suffix(risky)?
+                    .split_once('x')?;
+                Some(((major.parse::<u64>().ok()?, minor.parse::<u64>().ok()?), s))
+            })
+            .filter(|(v, _)| *v <= (php.major, php.minor))
+            .max();
+        let Some((_, set)) = set else {
+            bail!(
+                "No migration set found feasible for {name} (PHP {}.{}).",
+                php.major,
+                php.minor
+            );
+        };
+        out.insert(set.clone(), v);
+    }
+    Ok(out)
 }
 
 pub fn from_rules(
