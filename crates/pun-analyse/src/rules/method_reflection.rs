@@ -48,9 +48,14 @@ impl<'a> Method<'a> {
                     let types: Vec<_> = (super::types::declared_types(c, v).into_iter())
                         .map(|ty| {
                             let ty = ty.unwrap_or_else(pun_phpstan::types::mixed);
-                            called_on(
-                                &super::types::with_args(&ty, &scope, &names, &args),
-                                receiver,
+                            // CalledOnTypeUnresolvedMethodPrototypeReflection::getTransformedMethod(): `static` is
+                            // the receiver before the class's template arguments apply, so a `$this(Post)` argument
+                            // (`Builder<$this>`) stays the model
+                            super::types::with_args(
+                                &called_on(&ty, receiver),
+                                &scope,
+                                &names,
+                                &args,
                             )
                         })
                         .collect();

@@ -187,6 +187,9 @@
 //! Type/PunPsr0FeatureMacrosTest.json (a scheduling Event macro registered by a feature class the provider of
 //! root/vendor/pun/vendor-psr0-features lists, a package autoloaded with `psr-0` as sentry/sentry-laravel is) has its
 //! assertions and error from PHPStan 2.4.0 with Larastan 3.16.0 at level 8 in a Laravel 13.46.0 app.
+//! Type/PunThisBuildersTest.json (`whereHas()` with a closure on a scope's `Builder<$this>`, whose `builder-of` reads the
+//! `$this` model, not the builder `static` is called on) has its assertions and error from PHPStan 2.4.0 with Larastan
+//! 3.16.0 at level 8 in a Laravel 13.46.0 app.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

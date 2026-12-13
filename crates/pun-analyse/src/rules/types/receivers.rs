@@ -289,8 +289,10 @@ impl<'a> Checker<'a, '_> {
                         variant.param_types = (super::declared_types(self, variant).into_iter())
                             .map(|ty| {
                                 let ty = ty.unwrap_or_else(pun_phpstan::types::mixed);
-                                let ty = super::properties::with_args(&ty, &scope, &names, &args);
-                                params::ParamType::Typed(method_reflection::called_on(&ty, t))
+                                let ty = method_reflection::called_on(&ty, t);
+                                params::ParamType::Typed(super::properties::with_args(
+                                    &ty, &scope, &names, &args,
+                                ))
                             })
                             .collect();
                     }

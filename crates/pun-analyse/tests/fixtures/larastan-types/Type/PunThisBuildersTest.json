@@ -1,0 +1,27 @@
+{
+    "test": "Type/PunThisBuildersTest",
+    "configs": [
+        "tests/Type/data/config-with-migrations.neon"
+    ],
+    "cases": [
+        {
+            "file": "tests/Type/data/pun-this-builders.php",
+            "declares": [
+                "punthisbuilders\\comment",
+                "punthisbuilders\\post"
+            ],
+            "asserts": [
+                29,
+                37
+            ],
+            "errors": [
+                {
+                    "line": 46,
+                    "identifier": "argument.type",
+                    "message": "Parameter #4 $count of method Illuminate\\Database\\Eloquent\\Builder<$this(PunThisBuilders\\Post)>::whereHas() expects Illuminate\\Contracts\\Database\\Query\\Expression|int, string given.",
+                    "tip": null
+                }
+            ]
+        }
+    ]
+}

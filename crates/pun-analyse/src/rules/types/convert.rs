@@ -828,22 +828,25 @@ impl Checker<'_, '_> {
                         None,
                     )
                 };
+                // CalledOnTypeUnresolvedMethodPrototypeReflection::getTransformedMethod(): `static` is the receiver
+                // before the class's template arguments apply, so a `$this(Post)` argument stays the model
+                let called_on = |t: &Type| match &called {
+                    Some(receiver) => super::super::method_reflection::called_on(t, receiver),
+                    None => t.clone(),
+                };
                 let infer::Origin::Callback(_, argument, parameter) = origin else {
                     return declared::codex_return(self, f, declaring).map(|t| {
-                        let t = pun_phpstan::types::resolve_template_types(&t, &receiver_map);
-
-                        let t = match &called {
-                            Some(receiver) => {
-                                super::super::method_reflection::called_on(&t, receiver)
-                            }
-                            None => t,
-                        };
-                        inferred_argument(&t)
+                        inferred_argument(&pun_phpstan::types::resolve_template_types(
+                            &called_on(&t),
+                            &receiver_map,
+                        ))
                     });
                 };
                 let params: Vec<_> = declared::codex_params(self, f, declaring)
                     .iter()
-                    .map(|t| pun_phpstan::types::resolve_template_types(t, &receiver_map))
+                    .map(|t| {
+                        pun_phpstan::types::resolve_template_types(&called_on(t), &receiver_map)
+                    })
                     .collect();
                 let positions: Vec<_> = args
                     .iter()
@@ -890,12 +893,6 @@ impl Checker<'_, '_> {
                     }
                 }
                 let resolved = pun_phpstan::types::resolve_template_types(callable, &map);
-                let resolved = match &called {
-                    Some(receiver) => {
-                        super::super::method_reflection::called_on(&resolved, receiver)
-                    }
-                    None => resolved,
-                };
                 let Some(signatures) = signatures(&resolved) else {
                     WITHOUT_SIGNATURE.set(true);
                     return None;
