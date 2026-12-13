@@ -1597,3 +1597,13 @@ spliced in a loop became a bare `list`, its elements mixed. PHPStan compares a c
 list now has no general key type, as a keyed array without parameters, and its known elements are compared one by one.
 `crates/pun-analyse/tests/splice_list_property.rs` covers it, with keyed-array and non-matching-list controls, against
 PHPStan 2.3.5.
+
+## An empty array after a list keeps an earlier keyed array
+
+`ttype/combiner.rs` `combine_atomic()`: when an empty `array{}` is combined after a list, the list absorbs it (its known
+elements become optional) and the keyed-array state was cleared. A keyed array combined before the empty one, such as
+`array<mixed>`, was dropped with that state. So `(array)` on `string|array<mixed>|null` (`array{string}`, `array<mixed>`,
+`array{}`) became `array{0?: string}`, while `array<mixed>|string|null` gave `array<mixed>`. PHPStan's
+`UnionType::toArray()` gives `array<mixed>` in any order. The empty array now leaves an earlier keyed array in place.
+`crates/pun-analyse/tests/array_cast_null_union.rs` covers it, with no-`null` and list-member controls,
+against PHPStan 2.3.5.

@@ -9,6 +9,7 @@ mod argument_settings;
 mod argument_templates;
 mod array_access_coalesce;
 mod array_assignment_certainty;
+mod array_cast_null_union;
 mod array_find_narrowing;
 mod array_map_arrays;
 mod array_map_keys;

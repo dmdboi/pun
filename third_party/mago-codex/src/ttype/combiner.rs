@@ -1022,6 +1022,12 @@ fn scrape_type_properties(
                                 *is_optional = true;
                             }
 
+                            // Pun: the list absorbs `array{}`, but a keyed array combined earlier stays
+                            // (`string|array<mixed>|null` cast to `array` is `array<mixed>`, mago-codex's PATCHES.md).
+                            if had_previous_keyed_array {
+                                continue;
+                            }
+
                             had_previous_keyed_array = false;
                             combination.flags.remove(CombinationFlags::HAS_KEYED_ARRAY);
                             combination.flags.remove(CombinationFlags::KEYED_ARRAY_KNOWN_NON_LIST);
