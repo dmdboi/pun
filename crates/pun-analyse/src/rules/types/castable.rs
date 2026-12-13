@@ -260,7 +260,12 @@ pub(in super::super) fn function_call(c: &mut Checker, call: &FunctionCall) {
 }
 
 fn array_function(c: &Checker, value: &Expression, filter: bool) -> Option<(&'static str, String)> {
-    let t = c.phpstan_type(value)?;
+    // ArrayValuesRule and ArrayFilterRule read the native type when treatPhpDocTypesAsCertain is off
+    let t = if c.on(crate::rules::Switches::TREAT_PHP_DOC_TYPES_AS_CERTAIN) {
+        c.phpstan_type(value)
+    } else {
+        c.phpstan_type_in(value, &c.native_types)
+    }?;
     declared::with_classes(c, || {
         let described = t.describe(Level::Value);
         let function = if filter {

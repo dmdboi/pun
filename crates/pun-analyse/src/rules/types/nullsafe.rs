@@ -75,18 +75,36 @@ pub(in super::super) fn property(c: &mut Checker, p: &NullSafePropertyAccess) {
     if super::super::property_access::undefined_allowed(c, p.span()) {
         return;
     }
-    let Some(t) = c.phpstan_type(p.object) else {
+    let t = if certain(c) {
+        c.phpstan_type(p.object)
+    } else {
+        c.phpstan_type_in(p.object, &c.native_types)
+    };
+    let Some(t) = t else {
         return;
     };
-    let add_tip = native_may_be_null(c, p.object);
+    let add_tip = certain(c) && native_may_be_null(c, p.object);
     check(c, t, p.property.span(), "property access", add_tip);
+}
+
+/// NullsafeMethodCallRule and NullsafePropertyFetchRule read the called-on native type when
+/// treatPhpDocTypesAsCertain is off.
+fn certain(c: &Checker) -> bool {
+    c.on(crate::rules::Switches::TREAT_PHP_DOC_TYPES_AS_CERTAIN)
 }
 
 pub(in super::super) fn method(c: &mut Checker, m: &NullSafeMethodCall) {
     let Some(full) = c.nullsafe_method_receiver_types.get(&m.span()) else {
         return;
     };
-    let t = c.phpstan_type_from(m.object, full);
-    let add_tip = native_may_be_null(c, m.object);
+    let t = if certain(c) {
+        c.phpstan_type_from(m.object, full)
+    } else {
+        let Some(t) = c.phpstan_type_in(m.object, &c.native_types) else {
+            return;
+        };
+        t
+    };
+    let add_tip = certain(c) && native_may_be_null(c, m.object);
     check(c, t, m.method.span(), "method call", add_tip);
 }

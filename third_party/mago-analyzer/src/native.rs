@@ -255,6 +255,8 @@ pub(crate) fn before_expression(expression: &Expression<'_>, block: &mut BlockCo
         Expression::Instantiation(new) => matches!(new.class, Expression::Identifier(_))
             && new.argument_list.as_ref().is_none_or(|arguments| arguments.arguments.is_empty()),
         Expression::Call(Call::Method(call)) => call.method.is_identifier() && call.argument_list.arguments.is_empty(),
+        // Pun: the receiver of `?->name()` keeps its native value; the call has none, so the locals end after it
+        Expression::Call(Call::NullSafeMethod(call)) => call.method.is_identifier() && call.argument_list.arguments.is_empty(),
         Expression::Conditional(conditional) => condition_shape(conditional.condition, true),
         // Statically named calls evaluate arguments before their own continuation effects.
         Expression::Call(Call::Function(call)) => {

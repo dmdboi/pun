@@ -1,0 +1,121 @@
+{
+    "false": [
+        {
+            "message": "Strict comparison using === between PhpDocCertain\\Item and null will always evaluate to false.",
+            "line": 49,
+            "ignorable": true,
+            "identifier": "identical.alwaysFalse"
+        },
+        {
+            "message": "Strict comparison using !== between PhpDocCertain\\Item and null will always evaluate to true.",
+            "line": 59,
+            "ignorable": true,
+            "identifier": "notIdentical.alwaysTrue"
+        },
+        {
+            "message": "Using nullsafe method call on non-nullable type PhpDocCertain\\Item. Use -> instead.",
+            "line": 69,
+            "ignorable": true,
+            "identifier": "nullsafe.neverNull"
+        },
+        {
+            "message": "Parameter #1 $array (array{'a', 'b'}) of array_values is already a list, call has no effect.",
+            "line": 83,
+            "ignorable": true,
+            "identifier": "arrayValues.list"
+        },
+        {
+            "message": "Call to function is_array() with array will always evaluate to true.",
+            "line": 100,
+            "ignorable": true,
+            "identifier": "function.alreadyNarrowedType"
+        }
+    ],
+    "true": [
+        {
+            "message": "Strict comparison using === between PhpDocCertain\\Item and null will always evaluate to false.",
+            "line": 44,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "identical.alwaysFalse"
+        },
+        {
+            "message": "Strict comparison using === between PhpDocCertain\\Item and null will always evaluate to false.",
+            "line": 49,
+            "ignorable": true,
+            "identifier": "identical.alwaysFalse"
+        },
+        {
+            "message": "Strict comparison using !== between PhpDocCertain\\Item and null will always evaluate to true.",
+            "line": 54,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "notIdentical.alwaysTrue"
+        },
+        {
+            "message": "Strict comparison using !== between PhpDocCertain\\Item and null will always evaluate to true.",
+            "line": 59,
+            "ignorable": true,
+            "identifier": "notIdentical.alwaysTrue"
+        },
+        {
+            "message": "Using nullsafe method call on non-nullable type PhpDocCertain\\Item. Use -> instead.",
+            "line": 64,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "nullsafe.neverNull"
+        },
+        {
+            "message": "Using nullsafe method call on non-nullable type PhpDocCertain\\Item. Use -> instead.",
+            "line": 69,
+            "ignorable": true,
+            "identifier": "nullsafe.neverNull"
+        },
+        {
+            "message": "Parameter #1 $array (list<string>) of array_values is already a list, call has no effect.",
+            "line": 75,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "arrayValues.list"
+        },
+        {
+            "message": "Parameter #1 $array (array{'a', 'b'}) of array_values is already a list, call has no effect.",
+            "line": 83,
+            "ignorable": true,
+            "identifier": "arrayValues.list"
+        },
+        {
+            "message": "Parameter #1 $array (list<PhpDocCertain\\Item>) to function array_filter does not contain falsy values, the array will always stay the same.",
+            "line": 89,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "arrayFilter.same"
+        },
+        {
+            "message": "Call to function is_array() with array<int, string> will always evaluate to true.",
+            "line": 94,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "function.alreadyNarrowedType"
+        },
+        {
+            "message": "Call to function is_array() with array<int, string> will always evaluate to true.",
+            "line": 100,
+            "ignorable": true,
+            "identifier": "function.alreadyNarrowedType"
+        },
+        {
+            "message": "Call to function is_array() with array<int, string> will always evaluate to true.",
+            "line": 105,
+            "ignorable": true,
+            "tip": "Because the type is coming from a PHPDoc, you can turn off this check by setting treatPhpDocTypesAsCertain: false in your %configurationFile%.",
+            "identifier": "function.alreadyNarrowedType"
+        },
+        {
+            "message": "Unreachable statement - code above always terminates.",
+            "line": 109,
+            "ignorable": true,
+            "identifier": "deadCode.unreachable"
+        }
+    ]
+}

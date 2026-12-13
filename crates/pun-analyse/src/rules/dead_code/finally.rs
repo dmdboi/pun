@@ -133,6 +133,17 @@ fn bool_type(c: &Checker, e: &Expression) -> Option<bool> {
     match unparen(e) {
         Expression::Literal(Literal::True(_)) => Some(true),
         Expression::Literal(Literal::False(_) | Literal::Null(_)) => Some(false),
+        // The If, While, DoWhile and For handlers read the condition's native type when treatPhpDocTypesAsCertain
+        // is off
+        _ if !c.on(crate::rules::Switches::TREAT_PHP_DOC_TYPES_AS_CERTAIN) => {
+            c.native_types.get(&e.span()).and_then(|t| {
+                if t.is_always_truthy() {
+                    Some(true)
+                } else {
+                    t.is_always_falsy().then_some(false)
+                }
+            })
+        }
         _ => c.type_of(e).and_then(|t| {
             if t.is_always_truthy() {
                 Some(true)

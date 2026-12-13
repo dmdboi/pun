@@ -5220,3 +5220,14 @@ native lane had no type for that subject in two cases:
 
 `crates/pun-analyse/tests/dead_code.rs` (`instanceof_reads_native_types_when_phpdoc_types_are_not_certain`) covers
 both, with a PHPDoc-typed subject as the control, against PHPStan 2.3.5.
+
+## The receiver of a nullsafe method call keeps its native type
+
+NullsafeMethodCallRule with `treatPhpDocTypesAsCertain: false` reads the called-on native type, and `native.rs`
+`before_expression()` dropped the native locals at every `?->` call, so a receiver such as an `Item $item` parameter
+had no native type. An argument-less `?->name()` call is now a supported shape, as an argument-less `->name()` call
+is: its receiver records a native type. The call itself still has no native value (`after_expression()` finds none),
+so the native locals end after it as before.
+
+`crates/pun-analyse/tests/dead_code.rs` (`comparisons_calls_and_flow_read_native_types_when_phpdoc_types_are_not_certain`)
+covers it, with a receiver typed by a `@return` tag as the control, against PHPStan 2.3.5.

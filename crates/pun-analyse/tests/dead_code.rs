@@ -310,3 +310,38 @@ fn instanceof_reads_native_types_when_phpdoc_types_are_not_certain() {
         assert_eq!(actual, expected, "treatPhpDocTypesAsCertain: {certain}");
     }
 }
+
+#[test]
+fn comparisons_calls_and_flow_read_native_types_when_phpdoc_types_are_not_certain() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dead_code/phpdoc-certain");
+    let expected: Value = serde_json::from_str(include_str!(
+        "fixtures/dead_code/phpdoc-certain/expected.json"
+    ))
+    .unwrap();
+    for certain in [false, true] {
+        let mut project = Project::new(vec![root.join("certain.php")], vec![]);
+        project.level = 6;
+        project.php_version = pun_analyse::PhpVersion::from_id(80500);
+        project.treat_php_doc_types_as_certain = Some(certain);
+        let actual: Vec<_> = run(&project)
+            .unwrap()
+            .into_iter()
+            .map(|error| (error.line, error.identifier, error.message))
+            .collect();
+        // The treatPhpDocTypesAsCertain tip on several `true` records is a known gap (levels/gaps.txt)
+        let expected: Vec<_> = expected[certain.to_string()]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["line"].as_i64().unwrap(),
+                    e["identifier"].as_str().unwrap().to_owned(),
+                    e["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected, "treatPhpDocTypesAsCertain: {certain}");
+    }
+}
