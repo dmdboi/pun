@@ -1,6 +1,7 @@
 use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
-use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::TType;
+use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::expander::TypeExpansionOptions;
 use mago_codex::ttype::expander::expand_union;
 use mago_codex::ttype::expander::get_parameter_dependent_signature_of_function_like_identifier;
@@ -23,6 +24,7 @@ use crate::expression::partial_application::combine_partial_application_closures
 use crate::expression::partial_application::create_closure_from_first_class_callable;
 use crate::expression::partial_application::create_closure_from_partial_application;
 use crate::expression::partial_application::establish_unresolved_methods;
+use crate::expression::partial_application::report_deprecated_first_class_callable;
 use crate::invocation::Invocation;
 use crate::invocation::InvocationArgumentsSource;
 use crate::invocation::InvocationTarget;
@@ -123,9 +125,15 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for MethodPartialApplication<'arena>
                     continue;
                 };
 
-                // `static` in the return type is the receiver, with its type arguments.
+                // `static` in the return type, also nested (`list<static>`), is the receiver, with its type arguments.
                 if let Some(declared_return_type) = &method_metadata.return_type_metadata
-                    && declared_return_type.type_union.types.iter().any(TAtomic::is_static)
+                    && declared_return_type.type_union.types.iter().any(|atomic| {
+                        atomic.is_static()
+                            || atomic
+                                .get_all_child_nodes()
+                                .into_iter()
+                                .any(|node| matches!(node, TypeRef::Atomic(nested) if nested.is_static()))
+                    })
                     && let Some(return_type) = signature.get_return_type_mut()
                 {
                     let mut expanded = declared_return_type.type_union.clone();
@@ -257,6 +265,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for MethodPartialApplication<'arena>
 
             combine_partial_application_closures(closure_types, has_external_target, has_invalid_target)
         };
+
+        if self.argument_list.is_first_class_callable() {
+            report_deprecated_first_class_callable(context, block_context, &resulting_type, self.span());
+        }
 
         artifacts.set_expression_type(self, resulting_type);
 

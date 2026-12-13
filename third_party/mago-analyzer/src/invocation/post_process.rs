@@ -96,6 +96,7 @@ use crate::utils::expression::get_access_base_expressions;
 use crate::utils::expression::get_block_expression_id;
 use crate::utils::expression::get_non_nullsafe_expression_id;
 use crate::utils::expression::get_root_expression_id;
+use crate::utils::expression::uses_property_as_offset;
 use crate::utils::expression::uses_variable_as_offset;
 use crate::utils::misc::unwrap_expression;
 
@@ -143,6 +144,7 @@ where
     // MethodCallHandler and FuncCallHandler take the call's throw point from the scope after its arguments, before the
     // call invalidates what it may change: a catch still sees `$this->pending` as it was when the call threw.
     let throw_scope = block_context.flags.inside_try().then(|| block_context.variable_scope());
+    forget_closure_captured_properties(block_context, artifacts, invoication);
     clear_object_property_narrowings(context, block_context, invoication, this_variable);
 
     if block_context.flags.inside_try() && invoication.target.get_function_like_metadata().is_none() {
@@ -734,6 +736,62 @@ fn record_callback_throw_types<'ctx, A>(
     }
 }
 
+/// Forgets the property narrowings of the objects a closure created in this scope may change, once a call may run
+/// it (calling a Closure value, or passing a callable): PHPStan's closure impure points invalidate them.
+fn forget_closure_captured_properties(
+    block_context: &mut BlockContext<'_>,
+    artifacts: &AnalysisArtifacts,
+    invocation: &Invocation<'_, '_, '_>,
+) {
+    let writes_static_properties = block_context.closure_writes_static_properties;
+    if block_context.closure_captured_variables.is_empty() && !writes_static_properties {
+        return;
+    }
+
+    let runs_closure = matches!(invocation.target, InvocationTarget::Callable { .. })
+        || matches!(invocation.target.get_function_like_identifier(), Some(FunctionLikeIdentifier::Closure(_)))
+        || (0..invocation.arguments_source.argument_count()).any(|offset| {
+            invocation
+                .arguments_source
+                .get_argument(offset)
+                .and_then(|argument| argument.value())
+                .and_then(|value| artifacts.get_expression_type(value))
+                .is_some_and(|argument_type| {
+                    argument_type.types.iter().any(|atomic| {
+                        atomic.is_callable()
+                            || matches!(atomic, TAtomic::Object(TObject::Named(named)) if named.name.as_bytes().eq_ignore_ascii_case(b"Closure"))
+                    })
+                })
+        });
+
+    if !runs_closure {
+        return;
+    }
+
+    let captured = &block_context.closure_captured_variables;
+    let is_captured_property = |variable_id: Word| {
+        let bytes = variable_id.as_bytes();
+        if writes_static_properties && memchr::memmem::find(bytes, b"::$").is_some() {
+            return true;
+        }
+
+        captured.iter().any(|captured| {
+            bytes
+                .strip_prefix(captured.as_bytes())
+                .is_some_and(|rest| rest.starts_with(b"->") || rest.starts_with(b"?->"))
+                || uses_property_as_offset(bytes, captured.as_bytes())
+        })
+    };
+
+    let forgotten: Vec<Word> = block_context.locals.keys().copied().filter(|key| is_captured_property(*key)).collect();
+    let references_forgotten = |clause: &Rc<Clause>| clause.possibilities.keys().copied().any(is_captured_property);
+    block_context.clauses.retain(|clause| !references_forgotten(clause));
+    block_context.reconciled_expression_clauses.retain(|clause| !references_forgotten(clause));
+    for key in forgotten {
+        block_context.locals.remove(&key);
+    }
+}
+
 fn immediate_callback_parameter_offset(identifier: &FunctionLikeIdentifier) -> Option<usize> {
     let FunctionLikeIdentifier::Function(name) = identifier else {
         return None;
@@ -831,7 +889,7 @@ where
     !bound_type.has_template_types() && (has_explicit_inference || has_explicit_default)
 }
 
-fn display_callable_name<A>(
+pub(crate) fn display_callable_name<A>(
     context: &Context<'_, '_, A>,
     identifier: &FunctionLikeIdentifier,
     original_name: Word,
@@ -1069,6 +1127,10 @@ where
             )
         };
 
+        if argument_id.is_some_and(|id| id.as_bytes() == b"$this") {
+            continue;
+        }
+
         if let Some(argument) = argument {
             // An input reference cannot create its source. Query the post-argument running scope:
             // another argument may have assigned this variable after its initial read.
@@ -1110,12 +1172,17 @@ where
                     context.source_file,
                     block_context,
                     artifacts,
+                    context.settings,
                     invocation,
                     name.0.as_bytes(),
                     false,
                 )
             }) {
                 out
+            } else if !block_context.flags.inside_loop()
+                && let Some(remaining) = remaining_after_shift_or_pop(&invocation.target, &argument_type)
+            {
+                remaining
             } else {
                 parameter_ref
                     .get_out_type()
@@ -1220,6 +1287,58 @@ where
     }
 
     Ok(())
+}
+
+/// The list `array_shift()` or `array_pop()` leaves behind when the items at its ends are known and required.
+/// Outside loops only: in a loop the shrinking list never converges, where PHPStan generalizes it.
+fn remaining_after_shift_or_pop(target: &InvocationTarget<'_>, argument_type: &TUnion) -> Option<TUnion> {
+    let Some(FunctionLikeIdentifier::Function(name)) = target.get_function_like_identifier() else {
+        return None;
+    };
+
+    let shifts = name.as_bytes().eq_ignore_ascii_case(b"array_shift");
+    if !shifts && !name.as_bytes().eq_ignore_ascii_case(b"array_pop") {
+        return None;
+    }
+
+    let TAtomic::Array(array) = argument_type.get_single() else {
+        return None;
+    };
+
+    if array.is_empty() {
+        return Some(get_empty_keyed_array());
+    }
+
+    let TArray::List(list) = array else {
+        return None;
+    };
+
+    let elements = list.known_elements.as_ref()?;
+    if elements.values().any(|(optional, _)| *optional) || (!shifts && !list.element_type.is_never()) {
+        return None;
+    }
+
+    let remaining: BTreeMap<usize, (bool, TUnion)> = if shifts {
+        elements.iter().skip(1).map(|(index, element)| (index - 1, element.clone())).collect()
+    } else {
+        elements
+            .iter()
+            .take(elements.len().saturating_sub(1))
+            .map(|(index, element)| (*index, element.clone()))
+            .collect()
+    };
+
+    if remaining.is_empty() && list.element_type.is_never() {
+        return Some(get_empty_keyed_array());
+    }
+
+    Some(TUnion::from_atomic(TAtomic::Array(TArray::List(TList {
+        element_type: Arc::clone(&list.element_type),
+        non_empty: !remaining.is_empty(),
+        known_elements: (!remaining.is_empty()).then(|| Arc::new(remaining)),
+        known_count: None,
+        callable: None,
+    }))))
 }
 
 fn refresh_array_root_type<A>(
@@ -1399,12 +1518,17 @@ pub(crate) fn clear_object_property_narrowings<'ctx, 'arena, A>(
     if is_self_method_call {
         block_context.definitely_uninitialized_property_ids.clear();
     }
+    // FuncCallScopeEffectsHelper invalidates volatile expressions (superglobals) only after a call that is not a
+    // built-in function: `$_GET['a']` stays narrowed after `session_start()`, `extract()` or `array_map('g', $a)`.
+    let keeps_superglobals = metadata.is_some_and(|metadata| metadata.kind.is_function() && metadata.flags.is_built_in());
+    let forgets_superglobal = |key: Word| {
+        !keeps_superglobals && (is_superglobal_index_key(key) || is_superglobal_name(key.as_bytes()))
+    };
 
     block_context.invalidate_expression_holders(|key, guard| {
         (clears_this && ((guard && key.as_bytes() == b"$this")
                 || (key.as_bytes().starts_with(b"$this->") && (guard || !preserved.contains(&key)))))
-            || is_superglobal_index_key(key)
-            || is_superglobal_name(key.as_bytes())
+            || forgets_superglobal(key)
     });
     let mut resource_ids = WordSet::default();
     block_context.locals.retain(|var_id, current_type| {
@@ -1429,6 +1553,9 @@ pub(crate) fn clear_object_property_narrowings<'ctx, 'arena, A>(
         if clears_this && var_id.as_bytes().starts_with(b"$this->") && !preserved.contains(var_id) {
             return false;
         }
+        if keeps_superglobals {
+            return true;
+        }
         if is_superglobal_index_key(*var_id) {
             return false;
         }
@@ -1449,8 +1576,7 @@ pub(crate) fn clear_object_property_narrowings<'ctx, 'arena, A>(
                     || (clears_this
                         && var_id.as_bytes().starts_with(b"$this->")
                         && !preserved.contains(&var_id))
-                    || is_superglobal_index_key(var_id)
-                    || is_superglobal_name(var_id.as_bytes()))
+                    || forgets_superglobal(var_id))
         })
     };
     block_context.clauses.retain(retains_clause);
@@ -1869,6 +1995,26 @@ where
             assertion_variable = None;
         }
 
+        if assertion_variable.is_none()
+            && let Some(Expression::Binary(binary)) = assertion_expression.map(unwrap_expression)
+            && matches!(binary.operator, BinaryOperator::NullCoalesce(_))
+            && let Some(fallback_type) = artifacts.get_expression_type(binary.rhs)
+            && variable_assertions.iter().any(|assertion| {
+                matches!(assertion, Assertion::IsType(_) | Assertion::IsIdentical(_))
+                    && assertion.get_type().is_some_and(|asserted| {
+                        !can_expression_types_be_identical(
+                            context.codebase,
+                            fallback_type,
+                            &TUnion::from_atomic(asserted.clone()),
+                            false,
+                            false,
+                        )
+                    })
+            })
+        {
+            assertion_variable = get_block_expression_id(binary.lhs, context, block_context);
+        }
+
         match assertion_variable {
             Some(assertion_variable) => {
                 let non_nullsafe_assertion_variable = get_non_nullsafe_expression_id(assertion_variable);
@@ -2122,6 +2268,25 @@ where
                     has_non_redundant_assertion = true;
                 }
 
+                let asserts_set_value = !is_unconditional_assert
+                    && assertion_expression.is_some_and(is_coalesced_with_null)
+                    && !resolved_or_clause.is_empty()
+                    && resolved_or_clause.iter().all(|assertion| {
+                        matches!(assertion, Assertion::IsNotType(TAtomic::Null))
+                            || matches!(
+                                assertion,
+                                Assertion::IsType(atomic) | Assertion::IsIdentical(atomic)
+                                    if matches!(
+                                        atomic,
+                                        TAtomic::Scalar(_)
+                                            | TAtomic::Object(_)
+                                            | TAtomic::Array(_)
+                                            | TAtomic::Callable(_)
+                                            | TAtomic::Resource(_)
+                                    )
+                            )
+                    });
+
                 if !resolved_or_clause.is_empty() {
                     let resolved_clause_is_conjunction = resolved_or_clause.iter().all(Assertion::is_negation);
 
@@ -2161,6 +2326,10 @@ where
                     } else {
                         add_and_clause(&mut new_variable_possibilities, &resolved_or_clause);
                     }
+                }
+
+                if asserts_set_value {
+                    add_and_assertion(&mut new_variable_possibilities, Assertion::IsIsset);
                 }
 
                 if !new_variable_possibilities.is_empty() {
@@ -2264,24 +2433,34 @@ where
                     );
 
                     let (truths, _) = find_satisfying_assignments(&clauses, None, &mut WordSet::default());
+                    let (own_truths, _) = find_satisfying_assignments(&new_clauses, None, &mut WordSet::default());
                     let mut previous_truths = None;
-                    for (variable, assertions) in truths {
+                    for (variable, mut assertions) in truths {
+                        let previous_truths = previous_truths.get_or_insert_with(|| {
+                            let previous_clauses = saturate_clauses(
+                                block_context.clauses[..previous_clause_count].iter().map(Rc::as_ref),
+                                &context.settings.algebra_thresholds(),
+                            );
+
+                            find_satisfying_assignments(&previous_clauses, None, &mut WordSet::default()).0
+                        });
+
                         if !new_clauses.iter().any(|clause| clause.possibilities.contains_key(&variable)) {
-                            let previous_truths = previous_truths.get_or_insert_with(|| {
-                                let previous_clauses = saturate_clauses(
-                                    block_context.clauses[..previous_clause_count].iter().map(Rc::as_ref),
-                                    &context.settings.algebra_thresholds(),
-                                );
-
-                                find_satisfying_assignments(&previous_clauses, None, &mut WordSet::default()).0
-                            });
-
                             if previous_truths.get(&variable) == Some(&assertions) {
                                 continue;
                             }
+                        } else if let Some(previous_assertions) = previous_truths.get(&variable) {
+                            let own_assertions = own_truths.get(&variable);
+                            assertions.retain(|assertion| {
+                                (assertion.len() < 2 && !assertion.iter().any(Assertion::is_negation))
+                                    || !previous_assertions.contains(assertion)
+                                    || own_assertions.is_some_and(|own| own.contains(assertion))
+                            });
                         }
 
-                        type_assertions.entry(variable).or_default().extend(assertions);
+                        if !assertions.is_empty() {
+                            type_assertions.entry(variable).or_default().extend(assertions);
+                        }
                     }
                 }
             }
@@ -2673,22 +2852,27 @@ where
     };
 
     // If an argument was found, resolve its expression ID.
-    let argument_id = get_block_expression_id(argument_expression, context, block_context);
-    let argument_id = match argument_id {
-        Some(id) => Some(id),
-        None => {
-            if let Expression::Binary(binary) = unwrap_expression(argument_expression)
-                && matches!(binary.operator, BinaryOperator::NullCoalesce(_))
-                && matches!(unwrap_expression(binary.rhs), Expression::Literal(Literal::Null(_)))
-            {
-                get_block_expression_id(binary.lhs, context, block_context)
-            } else {
-                None
-            }
-        }
-    };
+    let argument_id = get_block_expression_id(argument_expression, context, block_context).or_else(|| {
+        let Expression::Binary(binary) = unwrap_expression(argument_expression) else {
+            return None;
+        };
+
+        is_coalesced_with_null(argument_expression)
+            .then(|| get_block_expression_id(binary.lhs, context, block_context))
+            .flatten()
+    });
 
     (Some(argument_expression), argument_id)
+}
+
+/// Whether the expression is `$x ?? null`, which reads `$x` when it is set and null when it is not.
+fn is_coalesced_with_null(expression: &Expression<'_>) -> bool {
+    matches!(
+        unwrap_expression(expression),
+        Expression::Binary(binary)
+            if matches!(binary.operator, BinaryOperator::NullCoalesce(_))
+                && matches!(unwrap_expression(binary.rhs), Expression::Literal(Literal::Null(_)))
+    )
 }
 
 fn collect_plugin_throw_types<'ctx, 'arena, A>(
@@ -2706,6 +2890,7 @@ fn collect_plugin_throw_types<'ctx, 'arena, A>(
             context.source_file,
             block_context,
             artifacts,
+            context.settings,
             name.as_bytes(),
             invocation,
         ),
@@ -2715,6 +2900,7 @@ fn collect_plugin_throw_types<'ctx, 'arena, A>(
                 context.source_file,
                 block_context,
                 artifacts,
+                context.settings,
                 class_name.as_bytes(),
                 method_name.as_bytes(),
                 invocation,
@@ -2747,6 +2933,7 @@ where
         context.source_file,
         block_context,
         artifacts,
+        context.settings,
         identifier,
         invocation,
         context.external_analysis_session,

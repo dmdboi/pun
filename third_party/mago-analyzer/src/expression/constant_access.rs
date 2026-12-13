@@ -39,15 +39,16 @@ impl<'arena> Analyzable<'_, 'arena> for ConstantAccess<'arena> {
                     && block_context.known_constants.contains(&ascii_lowercase_constant_name_word(unqualified_name))
         };
 
-        let constant_metadata = context.codebase.get_constant(name_bytes).or_else(|| {
-            if !self.name.is_local() || context.resolved_names.is_imported(&self.name) {
-                return None;
-            }
+        let constant_metadata =
+            context.codebase.get_constant(name_bytes).map(|metadata| (metadata, name_bytes)).or_else(|| {
+                if !self.name.is_local() || context.resolved_names.is_imported(&self.name) {
+                    return None;
+                }
 
-            context.codebase.get_constant(unqualified_name)
-        });
+                context.codebase.get_constant(unqualified_name).map(|metadata| (metadata, unqualified_name))
+            });
 
-        let Some(constant_metadata) = constant_metadata else {
+        let Some((constant_metadata, name_bytes)) = constant_metadata else {
             if let Some(literal_type) = get_literal_constant_type(name_bytes) {
                 artifacts.set_expression_type(self, literal_type);
                 return Ok(());
@@ -79,13 +80,15 @@ impl<'arena> Analyzable<'_, 'arena> for ConstantAccess<'arena> {
             return Ok(());
         };
 
+        let name = BytesDisplay(name_bytes);
+
         if constant_metadata.flags.is_deprecated() && !block_context.is_enclosing_scope_deprecated() {
             context.collector.report_with_code(
                 IssueCode::DeprecatedConstant,
                 Issue::warning(format!("Using deprecated constant: `{name}`."))
                     .with_annotation(Annotation::primary(self.span()).with_message("This constant is deprecated."))
                     .with_note("Consider using an alternative constant or variable.")
-                    .with_help("Check `{name}` documentation for alternatives or updates."),
+                    .with_help(format!("Check `{name}` documentation for alternatives or updates.")),
             );
         }
 

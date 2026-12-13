@@ -21,6 +21,10 @@ use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::Variable;
+use mago_word::Word;
+use mago_word::WordSet;
+use mago_word::concat_word;
+use mago_word::word;
 
 use crate::artifacts::AnalysisArtifacts;
 use crate::code::IssueCode;
@@ -70,6 +74,18 @@ where
         known_property,
     )?;
     block_context.flags.set_inside_assignment(was_inside_assignment);
+
+    if assigned_value_type.by_reference() {
+        for resolved_property in &resolution_result.properties {
+            if let Some(declaring_class_id) = resolved_property.declaring_class_id {
+                artifacts.symbol_references.add_reference_for_property_read(
+                    &block_context.scope,
+                    declaring_class_id,
+                    resolved_property.property_name,
+                );
+            }
+        }
+    }
 
     let receiver_takes_any_property = artifacts.get_expression_type(property_access.object).is_some_and(|object_type| {
         object_type.types.iter().all(|atomic| {
@@ -323,6 +339,7 @@ where
 
     if let Some(property_access_id) = property_access_id {
         block_context.definitely_uninitialized_property_ids.remove(&property_access_id);
+        forget_aliased_properties(context, block_context, artifacts, property_access, property_access_id);
     }
 
     if matches!(write_kind, PropertyWriteKind::Direct | PropertyWriteKind::Coalesce) {
@@ -330,6 +347,55 @@ where
     }
 
     Ok(())
+}
+
+/// Forgets what is known of the same property of the other objects that may be the one written to, so after
+/// `$other->p = 1` a narrowing of `$this->p` no longer holds.
+fn forget_aliased_properties<'ctx, A>(
+    context: &mut Context<'ctx, '_, A>,
+    block_context: &mut BlockContext<'ctx>,
+    artifacts: &AnalysisArtifacts,
+    property_access: &PropertyAccess<'_>,
+    property_access_id: Word,
+) where
+    A: Arena,
+{
+    let ClassLikeMemberSelector::Identifier(property_name) = &property_access.property else {
+        return;
+    };
+
+    let suffix = concat_word!(b"->", property_name.value);
+    let object_type = artifacts.get_expression_type(property_access.object);
+    let aliases = block_context
+        .locals
+        .keys()
+        .chain(block_context.clauses.iter().flat_map(|clause| clause.possibilities.keys()))
+        .copied()
+        .filter(|key| {
+            let Some(base) = key.as_bytes().strip_suffix(suffix.as_bytes()) else {
+                return false;
+            };
+
+            let base = base.strip_suffix(b"?").unwrap_or(base);
+            *key != property_access_id
+                && base.starts_with(b"$")
+                && match (object_type, block_context.locals.get(&word(base))) {
+                    (Some(object_type), Some(base_type)) => union_comparator::can_expression_types_be_identical(
+                        context.codebase,
+                        object_type,
+                        base_type,
+                        false,
+                        false,
+                    ),
+                    _ => true,
+                }
+        })
+        .collect::<WordSet>();
+
+    for alias in aliases {
+        let existing_type = block_context.locals.get(&alias).cloned().unwrap_or_else(|| Rc::new(get_mixed()));
+        block_context.remove_descendants(context, alias, &existing_type, None);
+    }
 }
 
 pub(crate) fn record_initialization(block_context: &mut BlockContext<'_>, property_access: &PropertyAccess<'_>) {

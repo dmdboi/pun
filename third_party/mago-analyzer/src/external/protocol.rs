@@ -142,7 +142,7 @@ pub const ANALYZER_PROTOCOL_MAGIC: [u8; 4] = *b"MANA";
 // Pun's 2.3 also carries upstream Mago 1.61.0's MANA 2.1 (throw-type providers) and MANA 2.2 (constant fallbacks),
 // so its numbering differs from upstream's.
 pub const ANALYZER_PROTOCOL_MAJOR: u16 = 2;
-pub const ANALYZER_PROTOCOL_MINOR: u16 = 3;
+pub const ANALYZER_PROTOCOL_MINOR: u16 = 4;
 
 const HEADER_LENGTH: usize = 12;
 const INITIAL_MESSAGE_CAPACITY: usize = 256;
@@ -322,9 +322,10 @@ pub(super) enum NestedRequestKind {
     SymbolReferenceQuery,
 }
 
-pub(super) fn encode_describe_request(php_version: PHPVersion) -> Vec<u8> {
+pub(super) fn encode_describe_request(php_version: PHPVersion, strict_arithmetic: bool) -> Vec<u8> {
     let mut writer = message_writer(DESCRIBE_REQUEST);
     writer.write_u32(php_version.to_version_id());
+    writer.write_u8(u8::from(strict_arithmetic));
     write_node_kind_table(&mut writer);
     writer.finish()
 }
@@ -1711,6 +1712,10 @@ fn encode_scalar_snapshot<'type_info>(
             match float {
                 TFloat::Float => writer.write_u8(1),
                 TFloat::UnspecifiedLiteral => writer.write_u8(2),
+                TFloat::Finite => writer.write_u8(4),
+                TFloat::PositiveInfinite => writer.write_u8(5),
+                TFloat::NegativeInfinite => writer.write_u8(6),
+                TFloat::Nan => writer.write_u8(7),
                 TFloat::Literal(value) => {
                     writer.write_u8(3);
                     writer.write_u64(value.into_inner().to_bits());
@@ -1988,6 +1993,10 @@ fn encode_reference_snapshot<'type_info>(
                 TReferenceMemberSelector::EndsWith(suffix) => {
                     writer.write_u8(4);
                     writer.write_bytes(suffix.as_bytes())?;
+                }
+                TReferenceMemberSelector::Contains(infix) => {
+                    writer.write_u8(6);
+                    writer.write_bytes(infix.as_bytes())?;
                 }
             }
         }
@@ -2828,6 +2837,10 @@ fn decode_complete_scalar(reader: &mut PayloadReader<'_>, depth: usize) -> Resul
             1 => TFloat::Float,
             2 => TFloat::UnspecifiedLiteral,
             3 => TFloat::literal(f64::from_bits(reader.read_u64("literal float")?)),
+            4 => TFloat::Finite,
+            5 => TFloat::PositiveInfinite,
+            6 => TFloat::NegativeInfinite,
+            7 => TFloat::Nan,
             unknown => return Err(protocol(format!("unknown float refinement {unknown}"))),
         }),
         7 => {
@@ -3144,6 +3157,7 @@ fn decode_complete_reference(
                 2 => TReferenceMemberSelector::Identifier(word(reader.read_bytes("reference member")?)),
                 3 => TReferenceMemberSelector::StartsWith(word(reader.read_bytes("reference member prefix")?)),
                 4 => TReferenceMemberSelector::EndsWith(word(reader.read_bytes("reference member suffix")?)),
+                6 => TReferenceMemberSelector::Contains(word(reader.read_bytes("reference member infix")?)),
                 unknown => return Err(protocol(format!("unknown member reference selector {unknown}"))),
             },
         },

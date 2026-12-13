@@ -43,6 +43,8 @@ use crate::expression::binary::utils::is_always_identical_to;
 use crate::expression::binary::utils::is_always_less_than;
 use crate::expression::binary::utils::is_always_less_than_or_equal;
 use crate::resolver::property::resolve_declared_property;
+use crate::resolver::function::BuiltinNarrowingFunction;
+use crate::resolver::function::get_builtin_get_class_or_gettype_call;
 use crate::utils::docblock::docblock_variant;
 use crate::utils::expression::get_literal_array_key;
 use crate::utils::misc::unwrap_expression;
@@ -381,7 +383,9 @@ where
                     }
 
                     get_true()
-                } else if are_definitely_not_identical(context.codebase, lhs_type, rhs_type, false) {
+                } else if are_definitely_not_identical(context.codebase, lhs_type, rhs_type, false)
+                    || compares_debug_type_with_unknown_name(context, binary, lhs_type, rhs_type)
+                {
                     if !block_context.flags.inside_loop_expressions() {
                         report_redundant_comparison(context, artifacts, binary, "never identical to", "`false`");
                     }
@@ -405,7 +409,9 @@ where
                     }
 
                     get_false()
-                } else if are_definitely_not_identical(context.codebase, lhs_type, rhs_type, false) {
+                } else if are_definitely_not_identical(context.codebase, lhs_type, rhs_type, false)
+                    || compares_debug_type_with_unknown_name(context, binary, lhs_type, rhs_type)
+                {
                     if !block_context.flags.inside_loop_expressions() {
                         report_redundant_comparison(context, artifacts, binary, "always not identical to", "`true`");
                     }
@@ -462,6 +468,68 @@ where
             }).is_some_and(|property| !property.is_magic() && property.property.type_declaration_metadata.is_none())
         })
     })
+}
+
+/// Whether one side is `get_debug_type()` and the other a literal string it never returns:
+/// not a scalar type name it uses, a `resource (...)`, or a class name (`object`, `INT`, `1`).
+fn compares_debug_type_with_unknown_name<A>(
+    context: &Context<'_, '_, A>,
+    binary: &Binary<'_>,
+    lhs_type: &TUnion,
+    rhs_type: &TUnion,
+) -> bool
+where
+    A: Arena,
+{
+    let (name, call) = if let Some(name) = rhs_type.get_single_literal_string_value() {
+        (name, binary.lhs)
+    } else if let Some(name) = lhs_type.get_single_literal_string_value() {
+        (name, binary.rhs)
+    } else {
+        return false;
+    };
+
+    !is_debug_type_name(name)
+        && get_builtin_get_class_or_gettype_call(call, context.resolved_names, context.codebase)
+            .is_some_and(|(function, _)| matches!(function, BuiltinNarrowingFunction::DebugType))
+}
+
+fn is_debug_type_name(name: &[u8]) -> bool {
+    const RESERVED: [&[u8]; 18] = [
+        b"array",
+        b"bool",
+        b"callable",
+        b"false",
+        b"float",
+        b"int",
+        b"iterable",
+        b"list",
+        b"mixed",
+        b"never",
+        b"null",
+        b"object",
+        b"parent",
+        b"self",
+        b"static",
+        b"string",
+        b"true",
+        b"void",
+    ];
+
+    if matches!(name, b"null" | b"bool" | b"int" | b"float" | b"string" | b"array")
+        || (name.starts_with(b"resource (") && name.ends_with(b")"))
+    {
+        return true;
+    }
+
+    let class_name = name.strip_suffix(b"@anonymous").unwrap_or(name);
+    class_name.split(|byte| *byte == b'\\').all(|segment| {
+        segment.first().is_some_and(|first| first.is_ascii_alphabetic() || *first == b'_' || *first >= 0x80)
+            && segment.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte >= 0x80)
+    }) && class_name
+        .rsplit(|byte| *byte == b'\\')
+        .next()
+        .is_some_and(|last| !RESERVED.iter().any(|reserved| last.eq_ignore_ascii_case(reserved)))
 }
 
 /// Attempts to extract a boolean literal from an expression, looking through parentheses.
@@ -705,7 +773,7 @@ fn check_comparison_operand<'ast, 'arena, A>(
             .with_note(format!("Comparing `null` with `{op_str}` can lead to unexpected results due to PHP's type coercion rules (e.g., `null == 0` is true)."))
             .with_help("Ensure this operand is non-null and has a comparable type. Explicitly check for `null` if it's an expected state."),
         );
-    } else if operand_type.can_be_null() && !operand_type.is_mixed() {
+    } else if operand_type.can_be_null() && !operand_type.is_mixed() && !operand_type.ignore_nullable_issues() {
         context.collector.report_with_code(
             IssueCode::PossiblyNullOperand,
             Issue::warning(format!(

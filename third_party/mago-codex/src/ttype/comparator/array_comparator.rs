@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::metadata::CodebaseMetadata;
 use crate::ttype::atomic::TAtomic;
@@ -9,6 +10,7 @@ use crate::ttype::atomic::scalar::TScalar;
 use crate::ttype::atomic::scalar::int::TInteger;
 use crate::ttype::comparator::ComparisonResult;
 use crate::ttype::comparator::union_comparator;
+use crate::ttype::get_arraykey;
 use crate::ttype::get_never;
 use crate::ttype::union::TUnion;
 use crate::ttype::wrap_atomic;
@@ -33,7 +35,8 @@ fn key_and_value_types(array: &TArray) -> (Option<Cow<'_, TUnion>>, Cow<'_, TUni
             (None, Cow::Borrowed(list.element_type.as_ref()))
         }
         TArray::List(list) => (
-            Some(Cow::Owned(wrap_atomic(TAtomic::Scalar(TScalar::Integer(TInteger::non_negative()))))),
+            (!list.element_type.is_never())
+                .then(|| Cow::Owned(wrap_atomic(TAtomic::Scalar(TScalar::Integer(TInteger::non_negative()))))),
             Cow::Borrowed(list.element_type.as_ref()),
         ),
         TArray::Keyed(keyed_array) => match &keyed_array.parameters {
@@ -125,6 +128,10 @@ pub(crate) fn is_array_contained_by_array(
         && (keyed_array.parameters.is_some()
             || keyed_array.known_non_list
             || keyed_array.known_items.as_ref().is_some_and(|items| {
+                if inside_assertion && items.len() > 1 {
+                    return true;
+                }
+
                 let last = items.len().saturating_sub(1);
                 items.iter().enumerate().any(|(position, (key, (optional, _)))| {
                     !matches!(key, ArrayKey::Integer(index) if usize::try_from(*index) == Ok(position))
@@ -253,7 +260,7 @@ pub(crate) fn is_array_contained_by_array(
     if let (Some(input_key_type), Some(container_key_type)) = (input_key_type, container_key_type)
         && !union_comparator::is_contained_by(
             codebase,
-            &input_key_type,
+            &as_array_key_type(&input_key_type),
             &container_key_type,
             false,
             input_key_type.ignore_falsable_issues(),
@@ -272,6 +279,33 @@ pub(crate) fn is_array_contained_by_array(
             inside_assertion,
             atomic_comparison_result,
         )
+}
+
+/// A template or an unresolved derived type (`value-of<T[K]>`) used as an array key can only hold array keys,
+/// whatever its declared bound.
+fn as_array_key_type(key_type: &TUnion) -> Cow<'_, TUnion> {
+    if !key_type.types.iter().any(|atomic| match atomic {
+        TAtomic::GenericParameter(parameter) => parameter.constraint.is_mixed(),
+        TAtomic::Derived(_) => true,
+        _ => false,
+    }) {
+        return Cow::Borrowed(key_type);
+    }
+
+    let mut key_type = key_type.clone();
+    for atomic in key_type.types.to_mut() {
+        match atomic {
+            TAtomic::GenericParameter(parameter) if parameter.constraint.is_mixed() => {
+                parameter.constraint = Arc::new(get_arraykey());
+            }
+            TAtomic::Derived(_) => {
+                *atomic = TAtomic::Scalar(TScalar::ArrayKey);
+            }
+            _ => {}
+        }
+    }
+
+    Cow::Owned(key_type)
 }
 
 fn entry_is_contained_by(

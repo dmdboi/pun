@@ -315,8 +315,8 @@ fn replace_template_parameter(
             } else {
                 for part in intersection_types {
                     let part_type = replace(&wrap_atomic(part.clone()), template_result, codebase);
-                    template_type_inner =
-                        intersect_union_types(&template_type_inner, &part_type, codebase).unwrap_or_else(get_never);
+                    template_type_inner = intersect_union_types(&template_type_inner, &part_type, codebase)
+                        .unwrap_or_else(|| if part_type.is_objecty() { part_type } else { get_never() });
                 }
             }
         }
@@ -450,10 +450,36 @@ fn replace_atomic(
             }
         }
         TAtomic::Object(TObject::Named(named_object)) => {
+            // An argument that is a projected template (`Box<T>` read through `Collection<*>`)
+            // keeps the projection: `*` and `covariant` take no writes, `contravariant` no reads.
+            let mut projected = vec![];
             if let Some(type_parameters) = named_object.get_type_parameters_mut() {
-                for parameter in type_parameters {
+                for (offset, parameter) in type_parameters.iter_mut().enumerate() {
+                    if let [TAtomic::GenericParameter(generic)] = parameter.types.as_ref()
+                        && let Some(projection) = template_result.projections.get(&generic.parameter_name).copied()
+                        && !projection.is_invariant()
+                    {
+                        projected
+                            .push((offset, if projection.is_bivariant() { Variance::Covariant } else { projection }));
+                    }
+
                     *parameter = replace_with_polarity(parameter, template_result, codebase, polarity);
                 }
+            }
+
+            if !projected.is_empty() {
+                let length = named_object.get_type_parameters().map_or(0, <[TUnion]>::len);
+                let mut variances =
+                    named_object.variances.as_deref().cloned().unwrap_or_else(|| vec![Variance::Invariant; length]);
+                for (offset, variance) in projected {
+                    if let Some(slot) = variances.get_mut(offset)
+                        && slot.is_invariant()
+                    {
+                        *slot = variance;
+                    }
+                }
+
+                named_object.variances = Some(Box::new(variances));
             }
 
             if let Some(intersection_types) = named_object.get_intersection_types_mut() {

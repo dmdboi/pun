@@ -1,6 +1,5 @@
 use mago_allocator::Arena;
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,6 +17,7 @@ use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeKind;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::parameter::FunctionLikeParameterMetadata;
+use mago_codex::metadata::property_hook::PropertyHookMetadata;
 use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::misc::GenericParent;
 use mago_codex::reference::ReferenceOrigin;
@@ -48,6 +48,7 @@ use mago_codex::ttype::get_list;
 use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::get_never;
 use mago_codex::ttype::get_non_accepting_never;
+use mago_codex::ttype::get_null;
 use mago_codex::ttype::get_void;
 use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::template::inferred_type_replacer;
@@ -153,6 +154,15 @@ where
             for r in inner_artifacts.inferred_return_types {
                 return_type = Some(add_optional_union_type((*r).clone(), return_type.as_ref(), context.codebase));
             }
+
+            let end_is_reachable = !inner_has_returned || inner_artifacts.has_bare_return;
+            let return_type = match return_type {
+                Some(return_type) if end_is_reachable => {
+                    Some(add_optional_union_type(get_null(), Some(&return_type), context.codebase))
+                }
+                None if !end_is_reachable => Some(get_never()),
+                return_type => return_type,
+            };
 
             let generator = TNamedObject::new_with_type_parameters(
                 word("Generator"),
@@ -284,22 +294,10 @@ where
         && !effective_return.inferred
         && let Some(native_return) = &function_like_metadata.return_type_declaration_metadata
     {
-        let expanded_docblock = expand_type_metadata_with(
-            context,
-            block_context,
-            &mut artifacts,
-            function_like_metadata,
-            effective_return,
-            true,
-        );
-        let expanded_native = expand_type_metadata_with(
-            context,
-            block_context,
-            &mut artifacts,
-            function_like_metadata,
-            native_return,
-            true,
-        );
+        let expanded_docblock =
+            expand_type_metadata_with(context, block_context, &mut artifacts, false, effective_return, true);
+        let expanded_native =
+            expand_type_metadata_with(context, block_context, &mut artifacts, false, native_return, true);
 
         let mut docblock_atomics = Vec::with_capacity(expanded_docblock.types.len());
         flatten_template_conditionals(context.codebase, &expanded_docblock, &mut docblock_atomics);
@@ -516,7 +514,13 @@ where
     }
 
     check_return_type_width(context, block_context, &mut artifacts, function_like_metadata);
-    check_thrown_types(context, block_context, &mut artifacts, function_like_metadata);
+    let class_like_metadata = block_context.scope.get_class_like().filter(|_| function_like_metadata.kind.is_method());
+    check_thrown_types(
+        context,
+        block_context,
+        &mut artifacts,
+        ThrowingScope::FunctionLike(class_like_metadata, function_like_metadata),
+    );
 
     std::mem::swap(&mut context.type_resolution_context, &mut previous_type_resolution_context);
     let expression_types = std::mem::take(&mut artifacts.expression_types);
@@ -727,7 +731,7 @@ where
             effective_type.with_from_docblock(narrows_native_type)
         } else if let Some(inherited) = trait_context_parameter_type(context, block_context, function_like_metadata, i) {
             add_symbol_references(&inherited, &block_context.scope, artifacts);
-            expand_type_union(context, block_context, function_like_metadata, &inherited, false, false)
+            expand_type_union(context, block_context, is_final_method(function_like_metadata), &inherited, false, false)
         } else {
             get_mixed()
         };
@@ -801,6 +805,10 @@ where
                 && inferred_type.is_nullable()
             {
                 inferred_type.to_non_nullable()
+            } else if parameter_metadata.get_type_metadata().is_none()
+                && parameter_metadata.get_default_type().is_some_and(|default_type| default_type.type_union.is_null())
+            {
+                inferred_type.as_nullable()
             } else {
                 inferred_type
             }
@@ -918,7 +926,7 @@ where
     if matches!(function_like_metadata.kind, FunctionLikeKind::Function | FunctionLikeKind::Method) {
         let parameter_types: HashMap<_, _> = function_like_metadata.parameters.iter().map(|parameter| {
             let ty = parameter.get_type_metadata().map_or_else(get_mixed, |metadata| {
-                expand_type_union(context, block_context, function_like_metadata, &metadata.type_union, true, false)
+                expand_type_union(context, block_context, is_final_method(function_like_metadata), &metadata.type_union, true, false)
             });
             (parameter.name.0, ty)
         }).collect();
@@ -928,7 +936,7 @@ where
                 && let [TAtomic::Variable(guard)] = conditional.subject.types.as_ref()
                 && let Some(guard_type) = parameter_types.get(guard)
             {
-                let guard_type = expand_type_union(context, block_context, function_like_metadata, guard_type, false, false);
+                let guard_type = expand_type_union(context, block_context, is_final_method(function_like_metadata), guard_type, false, false);
                 let (if_type, else_type) = if conditional.negated {
                     (&conditional.otherwise, &conditional.then)
                 } else {
@@ -937,8 +945,8 @@ where
                 let positive = intersect_union_types(&guard_type, &conditional.target, context.codebase)
                     .unwrap_or_else(get_never);
                 let negative = guard_type.difference(&conditional.target, context.codebase);
-                let if_type = expand_type_union(context, block_context, function_like_metadata, if_type, false, false);
-                let else_type = expand_type_union(context, block_context, function_like_metadata, else_type, false, false);
+                let if_type = expand_type_union(context, block_context, is_final_method(function_like_metadata), if_type, false, false);
+                let else_type = expand_type_union(context, block_context, is_final_method(function_like_metadata), else_type, false, false);
                 block_context.add_parameter_condition(*guard, positive, parameter.name.0, if_type);
                 block_context.add_parameter_condition(*guard, negative, parameter.name.0, else_type);
             }
@@ -1035,14 +1043,18 @@ fn expand_type_metadata<'ctx, A>(
 where
     A: Arena,
 {
-    expand_type_metadata_with(context, block_context, artifacts, function_like_metadata, type_metadata, false)
+    expand_type_metadata_with(context, block_context, artifacts, is_final_method(function_like_metadata), type_metadata, false)
+}
+
+fn is_final_method(function_like_metadata: &FunctionLikeMetadata) -> bool {
+    function_like_metadata.method_metadata.as_ref().is_some_and(|method_metadata| method_metadata.is_final)
 }
 
 fn expand_type_metadata_with<'ctx, A>(
     context: &Context<'ctx, '_, A>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-    function_like_metadata: &FunctionLikeMetadata,
+    function_is_final: bool,
     type_metadata: &TypeMetadata,
     signature_check: bool,
 ) -> TUnion
@@ -1054,7 +1066,7 @@ where
     expand_type_union(
         context,
         block_context,
-        function_like_metadata,
+        function_is_final,
         &type_metadata.type_union,
         false,
         signature_check,
@@ -1064,7 +1076,7 @@ where
 fn expand_type_union<A: Arena>(
     context: &Context<'_, '_, A>,
     block_context: &BlockContext<'_>,
-    function_like_metadata: &FunctionLikeMetadata,
+    function_is_final: bool,
     union: &TUnion,
     preserve_parameter_dependencies: bool,
     signature_check: bool,
@@ -1083,11 +1095,7 @@ fn expand_type_union<A: Arena>(
             } else {
                 StaticClassType::None
             },
-            function_is_final: !signature_check
-                && function_like_metadata
-                    .method_metadata
-                    .as_ref()
-                    .is_some_and(|method_metadata| method_metadata.is_final),
+            function_is_final: !signature_check && function_is_final,
             preserve_parameter_dependencies,
             preserve_template_conditionals: signature_check,
             ..Default::default()
@@ -1457,12 +1465,13 @@ fn check_return_type_width<'ctx, A>(
         return;
     };
 
-    let is_overriding_method = function_like_metadata.kind.is_method()
+    let is_overriding_or_overridden_method = function_like_metadata.kind.is_method()
         && block_context.scope.get_class_like_name().is_some_and(|class_name| {
             context.codebase.method_is_overriding(class_name.as_bytes(), function_like_metadata.name.as_bytes())
+                || is_overridden_by_descendant(context.codebase, class_name, function_like_metadata.name)
         });
 
-    if is_overriding_method {
+    if is_overriding_or_overridden_method {
         return;
     }
 
@@ -1496,6 +1505,20 @@ fn check_return_type_width<'ctx, A>(
             native_return_type_metadata,
         );
     }
+}
+
+fn is_overridden_by_descendant(codebase: &CodebaseMetadata, class_name: Word, method_name: Word) -> bool {
+    let is_class = |name: &Word| name.as_bytes().eq_ignore_ascii_case(class_name.as_bytes());
+
+    codebase.get_all_descendants(class_name.as_bytes()).iter().any(|descendant| {
+        codebase.get_class_like(descendant.as_bytes()).is_some_and(|descendant| {
+            descendant.declaring_method_ids.get(&method_name).is_some_and(|id| !is_class(&id.get_class_name()))
+                && descendant
+                    .overridden_method_ids
+                    .get(&method_name)
+                    .is_some_and(|parents| parents.keys().any(is_class))
+        })
+    })
 }
 
 fn check_return_type_metadata_width<'ctx, A>(
@@ -1718,65 +1741,103 @@ fn split_top_level_union_members(text: &str) -> Vec<&str> {
     segments
 }
 
-fn check_thrown_types<'ctx, A>(
+#[derive(Clone, Copy)]
+pub(crate) enum ThrowingScope<'ctx> {
+    FunctionLike(Option<&'ctx ClassLikeMetadata>, &'ctx FunctionLikeMetadata),
+    PropertyHook(&'ctx ClassLikeMetadata, Word, &'ctx PropertyHookMetadata),
+}
+
+impl<'ctx> ThrowingScope<'ctx> {
+    fn declared_types(self) -> &'ctx [TypeMetadata] {
+        match self {
+            Self::FunctionLike(_, function_like) => &function_like.thrown_types,
+            Self::PropertyHook(_, _, hook) => &hook.thrown_types,
+        }
+    }
+
+    fn expected_types(self, codebase: &'ctx CodebaseMetadata) -> &'ctx [TypeMetadata] {
+        match self {
+            Self::FunctionLike(class_like, function_like) => {
+                codebase.get_function_like_thrown_types(class_like, function_like)
+            }
+            Self::PropertyHook(class_like, property_name, hook) => {
+                codebase.get_property_hook_thrown_types(class_like, property_name, hook)
+            }
+        }
+    }
+
+    fn is_final(self) -> bool {
+        matches!(self, Self::FunctionLike(_, function_like)
+            if function_like.method_metadata.as_ref().is_some_and(|method_metadata| method_metadata.is_final))
+    }
+
+    fn span(self) -> Span {
+        match self {
+            Self::FunctionLike(_, function_like) => function_like.span,
+            Self::PropertyHook(_, _, hook) => hook.span,
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Self::FunctionLike(Some(_), _) => "method",
+            Self::FunctionLike(None, _) => "function",
+            Self::PropertyHook(..) => "hook",
+        }
+    }
+
+    fn name(self) -> Word {
+        match self {
+            Self::FunctionLike(Some(class_like), function_like) => {
+                concat_word!(&class_like.original_name, "::", &function_like.original_name)
+            }
+            Self::FunctionLike(None, function_like) => function_like.original_name,
+            Self::PropertyHook(class_like, property_name, hook) => {
+                concat_word!(&class_like.original_name, "::", &property_name, "::", &hook.name)
+            }
+        }
+    }
+}
+
+pub(crate) fn check_thrown_types<'ctx, A>(
     context: &mut Context<'ctx, '_, A>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-    function_like_metadata: &'ctx FunctionLikeMetadata,
+    scope: ThrowingScope<'ctx>,
 ) where
     A: Arena,
 {
-    if !context.settings.check_throws && !context.settings.find_overly_wide_throw_types {
-        // If the setting is disabled, we skip the check.
-        return;
-    }
-
-    let class_like_metadata = if function_like_metadata.kind.is_method() {
-        let Some(class_like_metadata) = block_context.scope.get_class_like() else {
-            return;
-        };
-
-        Some(class_like_metadata)
-    } else {
-        None
-    };
-
-    let function_kind = if class_like_metadata.is_some() { "method" } else { "function" };
-    let function_name = OnceCell::new();
-    let function_name = || {
-        *function_name.get_or_init(|| match class_like_metadata {
-            Some(class_like_metadata) => {
-                concat_word!(&class_like_metadata.original_name, "::", &function_like_metadata.original_name)
-            }
-            None => function_like_metadata.original_name,
-        })
-    };
-
     if context.settings.find_overly_wide_throw_types {
-        check_too_wide_throw_types(context, block_context, artifacts, function_like_metadata, function_kind, || {
-            function_name()
-        });
+        check_too_wide_throw_types(context, block_context, artifacts, scope);
     }
 
-    if !context.settings.check_throws {
-        return;
-    }
-
-    if block_context.possibly_thrown_exceptions.is_empty()
-        && block_context.possibly_thrown_generic_exceptions.is_empty()
+    if !context.settings.check_throws
+        || (block_context.possibly_thrown_exceptions.is_empty()
+            && block_context.possibly_thrown_generic_exceptions.is_empty())
     {
-        // No exceptions are thrown in this block, so there is nothing to check for missing declarations.
         return;
     }
 
-    let expected_throw_types = context
-        .codebase
-        .get_function_like_thrown_types(block_context.scope.get_class_like(), function_like_metadata)
+    let expected_throw_types = scope
+        .expected_types(context.codebase)
         .iter()
-        .map(|thrown_type| expand_type_metadata(context, block_context, artifacts, function_like_metadata, thrown_type))
+        .map(|thrown_type| {
+            expand_type_metadata_with(context, block_context, artifacts, scope.is_final(), thrown_type, false)
+        })
         .map(|thrown_type| TUnion::from_vec(thrown_type.types.iter().map(erase_throw_type_parameters).collect()))
         .collect::<Vec<_>>();
 
+    report_unhandled_thrown_types(context, block_context, &expected_throw_types, scope);
+}
+
+fn report_unhandled_thrown_types<'ctx, A>(
+    context: &mut Context<'ctx, '_, A>,
+    block_context: &BlockContext<'ctx>,
+    expected_throw_types: &[TUnion],
+    scope: ThrowingScope<'ctx>,
+) where
+    A: Arena,
+{
     let mut unhandled_thrown_exceptions = HashMap::<Word, Vec<Span>>::default();
 
     for (thrown_type, thrown_spans) in &block_context.possibly_thrown_exceptions {
@@ -1788,7 +1849,7 @@ fn check_thrown_types<'ctx, A>(
         let thrown_type_union = TUnion::from_atomic(TAtomic::Object(TObject::new_named(*thrown_type)));
 
         let mut is_expected = false;
-        for expected_type in &expected_throw_types {
+        for expected_type in expected_throw_types {
             if union_comparator::is_contained_by(
                 context.codebase,
                 &thrown_type_union,
@@ -1830,9 +1891,15 @@ fn check_thrown_types<'ctx, A>(
         }
     }
 
+    if unhandled_thrown_exceptions.is_empty() {
+        return;
+    }
+
+    let function_name = scope.name();
+    let function_kind = scope.kind();
+
     for (thrown_type, mut thrown_spans) in unhandled_thrown_exceptions {
-        let mut issue =
-            Issue::error(format!("Potentially unhandled exception `{thrown_type}` in `{}`.", function_name()));
+        let mut issue = Issue::error(format!("Potentially unhandled exception `{thrown_type}` in `{function_name}`."));
 
         // The spans come from a hash set, so sort them to report the throw sites
         // in source order; pragmas are matched against the first primary annotation.
@@ -1844,7 +1911,7 @@ fn check_thrown_types<'ctx, A>(
 
         issue = issue
             .with_annotation(
-                Annotation::secondary(function_like_metadata.span)
+                Annotation::secondary(scope.span())
                     .with_message(format!("This {function_kind} does not declare that it throws `{thrown_type}`")),
             )
             .with_note(format!(
@@ -1858,24 +1925,19 @@ fn check_thrown_types<'ctx, A>(
     }
 }
 
-fn check_too_wide_throw_types<'ctx, A, F>(
+fn check_too_wide_throw_types<'ctx, A>(
     context: &mut Context<'ctx, '_, A>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-    function_like_metadata: &'ctx FunctionLikeMetadata,
-    function_kind: &str,
-    function_name: F,
+    scope: ThrowingScope<'ctx>,
 ) where
     A: Arena,
-    F: Fn() -> Word,
 {
-    for declared_type in function_like_metadata
-        .thrown_types
-        .iter()
-        .filter(|thrown_type| thrown_type.from_docblock && !thrown_type.inferred)
+    for declared_type in
+        scope.declared_types().iter().filter(|thrown_type| thrown_type.from_docblock && !thrown_type.inferred)
     {
         let expanded_type =
-            expand_type_metadata(context, block_context, artifacts, function_like_metadata, declared_type);
+            expand_type_metadata_with(context, block_context, artifacts, scope.is_final(), declared_type, false);
 
         for atomic_type in expanded_type.types.iter() {
             match atomic_type {
@@ -1932,20 +1994,20 @@ fn check_too_wide_throw_types<'ctx, A, F>(
             }
 
             let exception_name = atomic_type.get_id();
-            let issue = Issue::error(format!(
-                "Declared exception `{exception_name}` in `{}` is never thrown.",
-                function_name()
-            ))
-            .with_annotation(
-                Annotation::primary(declared_type.span)
-                    .with_message(format!("`{exception_name}` is not thrown from this {function_kind}")),
-            )
-            .with_annotation(
-                Annotation::secondary(function_like_metadata.span)
-                    .with_message(format!("This {function_kind} does not throw `{exception_name}`")),
-            )
-            .with_note("An exception documented with `@throws` should be able to escape this function or method.")
-            .with_help(format!("Remove `@throws {exception_name}` or add a reachable path that throws it."));
+            let issue =
+                Issue::error(format!("Declared exception `{exception_name}` in `{}` is never thrown.", scope.name()))
+                    .with_annotation(
+                        Annotation::primary(declared_type.span)
+                            .with_message(format!("`{exception_name}` is not thrown from this {}", scope.kind())),
+                    )
+                    .with_annotation(
+                        Annotation::secondary(scope.span())
+                            .with_message(format!("This {} does not throw `{exception_name}`", scope.kind())),
+                    )
+                    .with_note(
+                        "An exception documented with `@throws` should be able to escape this function or method.",
+                    )
+                    .with_help(format!("Remove `@throws {exception_name}` or add a reachable path that throws it."));
 
             context.collector.report_with_code(IssueCode::TooWideThrowType, issue);
         }
@@ -2318,7 +2380,10 @@ where
             for assertions in assertions.values() {
                 for assertion in assertions {
                     if let Some(asserted_type) = assertion.get_type() {
-                        check_template_arguments(context, TypeRef::Atomic(asserted_type), span);
+                        check_type_metadata(
+                            context,
+                            &TypeMetadata::from_docblock(TUnion::from_atomic(asserted_type.clone()), span),
+                        );
                     }
                 }
             }
@@ -2355,6 +2420,7 @@ where
                         TReferenceMemberSelector::Identifier(name) => name.to_string(),
                         TReferenceMemberSelector::StartsWith(prefix) => format!("{prefix}*"),
                         TReferenceMemberSelector::EndsWith(suffix) => format!("*{suffix}"),
+                        TReferenceMemberSelector::Contains(infix) => format!("*{infix}*"),
                     }))
                         .with_annotation(Annotation::primary(type_metadata.span).with_message("This type names a constant that does not exist")),
                 );

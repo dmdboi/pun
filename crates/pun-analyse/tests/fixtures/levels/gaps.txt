@@ -264,7 +264,6 @@
 # foreach.emptyArray: Mago keeps `array{}` where PHPStan's scope does not (a branch `!empty()` makes dead, a property
 # a called closure assigns, an array written through a reference)
 4 Arrays/DeadForeachRuleTest::testBug7913
-4 Arrays/DeadForeachRuleTest::testBug14888
 4 Arrays/DeadForeachRuleTest::testBug8056
 # class.notFound of an inline `@var` tag naming an unknown class (a variable its scope does not know yet)
 # expr.resultUnused: `null?->foo` printed `(null)?->foo`
@@ -317,9 +316,6 @@
 4 Comparison/MatchExpressionRuleTest::testBug9534
 # an-dead: constant conditions where Mago's types differ (closures writing $this properties, casts not narrowing, static:: constants, loops, method_exists() on @method, ImpossibleCheckType ownership)
 4 Comparison/ElseIfConstantConditionRuleTest::testBug11674
-4 Comparison/IfConstantConditionRuleTest::testBug4864
-4 Comparison/IfConstantConditionRuleTest::testBug8926
-4 Comparison/IfConstantConditionRuleTest::testBug10903
 4 Comparison/IfConstantConditionRuleTest::testBug6211
 4 Comparison/NumberComparisonOperatorsConstantConditionRuleTest::testBug12167
 4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testStrictComparison
@@ -445,7 +441,6 @@
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testImpossibleMethodExistOnGenericClassString
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testObjectShapes
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testLooseComparisonAgainstEnums
-4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testBug4890b
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testBug10502
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testBugPR3404
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testBug12755
@@ -492,7 +487,6 @@
 # class's use of its enclosing method's template are not resolved; Closure::bind() returns ?Closure (no dynamic return type extension)
 # class's use of its enclosing method's template are not resolved
 # an-types: binary operations where Mago's types differ (str_replace(), DateInterval::format() and unknown functions' return types, comparisons that narrow a float, a benevolent union plus an array, an array offset's value)
-2 Operators/InvalidBinaryOperationRuleTest::testBug5309
 2 Operators/InvalidBinaryOperationRuleTest::testBenevolentUnion
 2 Operators/InvalidBinaryOperationRuleTest::testBug1452
 2 PhpDoc/WrongVariableNameInVarTagRuleTest::testAssignOperator
@@ -594,8 +588,6 @@
 4 Exceptions/CatchWithUnthrownExceptionRuleTest::testBug7799
 # Mago keeps a static property's narrowed type across method calls.
 4 Methods/NullsafeMethodCallRuleTest::testBug8523
-4 Methods/NullsafeMethodCallRuleTest::testBug8523b
-4 Methods/NullsafeMethodCallRuleTest::testBug8523c
 # Mago's explicit mixed and benevolent unions describe differently.
 # cross-branch after the nullsafe + NullCoalesce + templateType merges (owners notified)
 9 Functions/CallToFunctionParametersRuleTest::testBug10297

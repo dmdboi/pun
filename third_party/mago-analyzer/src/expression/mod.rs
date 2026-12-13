@@ -355,6 +355,7 @@ impl<'ast, 'arena> ExpressionAnalysis<'ast, 'arena> for Expression<'arena> {
                         context.source_file,
                         block_context,
                         artifacts,
+                        context.settings,
                         self,
                     )
                 });

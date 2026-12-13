@@ -154,6 +154,8 @@ pub struct AnalysisArtifacts {
     pub fully_matched_switch_offsets: HashSet<u32>,
     pub inferred_parameter_types: Option<HashMap<usize, TUnion>>,
     pub inferred_return_type: Option<TUnion>,
+    /// Signature hints for closures in a branch of an argument (`$c ? fn($x) => … : …`), by closure span.
+    pub closure_signature_hints: HashMap<Span, (HashMap<usize, TUnion>, Option<TUnion>)>,
     pub expected_return_type: Option<TUnion>,
     /// ArrayHandler's passed-to type: the value type an argument's parameter expects of the array literal analysed
     /// next, whose closure items take their parameter types from its callables.
@@ -238,6 +240,7 @@ impl AnalysisArtifacts {
             fully_matched_switch_offsets: HashSet::default(),
             inferred_parameter_types: None,
             inferred_return_type: None,
+            closure_signature_hints: HashMap::default(),
             expected_return_type: None,
             array_passed_to_type: None,
             callback_parameter_types: HashMap::default(),

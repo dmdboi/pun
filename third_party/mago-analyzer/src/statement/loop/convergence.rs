@@ -401,6 +401,7 @@ fn same_flow(left: &BlockContext<'_>, right: &BlockContext<'_>) -> bool {
         && left.possibly_assigned_variable_ids == right.possibly_assigned_variable_ids
         && left.derived_local_sources == right.derived_local_sources
         && left.class_string_sources == right.class_string_sources
+        && left.object_alias_sources == right.object_alias_sources
         && left.possibly_undefined_variable_ids == right.possibly_undefined_variable_ids
         && same_clauses(&left.clauses, &right.clauses)
         && same_clauses(&left.reconciled_expression_clauses, &right.reconciled_expression_clauses)
@@ -1000,5 +1001,32 @@ mod tests {
         let mut foreach_continue = scope.clone();
         foreach_continue.foreach_continue_scopes.push(before.variable_scope());
         assert!(!same_scope(&scope, &foreach_continue));
+    }
+
+    #[test]
+    fn a_loop_inside_a_try_keeps_its_throws_for_the_catch() {
+        assert_analysis_parity(
+            "<?php
+            function f(array $xs, array $ys): void {
+                $a = 0;
+                foreach ($xs as $_) {
+                    try {
+                        foreach ($ys as $y) {
+                            $w = 1;
+                            if ($y) {
+                                throw new Exception();
+                            }
+                        }
+                        unset($w, $y);
+                    } catch (Exception) {
+                        echo $w;
+                    }
+                    $a = $a === 0 ? 'x' : 1.5;
+                }
+                echo $a;
+            }
+        ",
+            1,
+        );
     }
 }

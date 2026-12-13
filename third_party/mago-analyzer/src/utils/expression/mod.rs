@@ -16,6 +16,7 @@ use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrayAccess;
+use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
@@ -554,8 +555,20 @@ pub fn get_static_property_access_expression_id<'ast, 'arena>(
     resolved_names: &'ast ResolvedNames<'arena>,
     codebase: Option<&CodebaseMetadata>,
 ) -> Option<Word> {
-    let class = get_extended_expression_id(class_expr, this_class_name, resolved_names, codebase, true)?;
     let property = get_variable_id(property)?;
+    let class = match (class_expr, this_class_name, codebase) {
+        (Expression::Parent(_), Some(this_class_name), Some(codebase))
+            if codebase
+                .get_class_like(this_class_name.as_bytes())
+                .and_then(|metadata| metadata.declaring_property_ids.get(&word(property)))
+                .is_some_and(|declaring_class| {
+                    !declaring_class.as_bytes().eq_ignore_ascii_case(this_class_name.as_bytes())
+                }) =>
+        {
+            this_class_name
+        }
+        _ => get_extended_expression_id(class_expr, this_class_name, resolved_names, codebase, true)?,
+    };
 
     Some(concat_word!(class.as_bytes(), b"::", property))
 }
@@ -652,15 +665,23 @@ where
         .collect()
 }
 
-/// Whether an id such as `$a[$i]` reads `variable` (`$i`) inside an offset, so it names another element once
-/// `variable` changes.
+/// Whether an id such as `$a[$i]` or `$a[1 + $i]` reads `variable` (`$i`) inside an offset, so it names another
+/// element once `variable` changes.
 pub fn uses_variable_as_offset(id: &[u8], variable: &[u8]) -> bool {
     variable.first() == Some(&b'$')
-        && memchr::memchr_iter(b'[', id).any(|bracket| {
+        && memchr::memchr3_iter(b'[', b' ', b'(', id).any(|bracket| {
             id[bracket + 1..]
                 .strip_prefix(variable)
                 .is_some_and(|rest| rest.first().is_none_or(|next| !(next.is_ascii_alphanumeric() || *next == b'_')))
         })
+}
+
+/// Whether an id such as `$a[$h->pos]` reads a property of `variable` (`$h`) inside an offset, so it names another
+/// element once that property changes.
+pub fn uses_property_as_offset(id: &[u8], variable: &[u8]) -> bool {
+    memchr::memchr_iter(b'[', id).any(|bracket| {
+        id[bracket + 1..].strip_prefix(variable).is_some_and(|rest| rest.starts_with(b"->") || rest.starts_with(b"?->"))
+    })
 }
 
 pub fn get_index_id<'ast, 'arena>(
@@ -681,8 +702,56 @@ pub fn get_index_id<'ast, 'arena>(
                 None => return get_expression_id(expression, this_class_name, resolved_names, codebase),
             }
         }
+        Expression::Parenthesized(parenthesized) if is_arithmetic_offset(parenthesized.expression) => {
+            return get_index_id(parenthesized.expression, this_class_name, resolved_names, codebase);
+        }
+        Expression::Binary(binary) if is_arithmetic_offset(expression) => {
+            let operand_id = |operand: &'ast Expression<'arena>| {
+                let operand = operand.unparenthesized();
+                let id = get_index_id(operand, this_class_name, resolved_names, codebase)?;
+
+                Some(if matches!(operand, Expression::Binary(_)) {
+                    concat_word!(b"(", id.as_bytes(), b")")
+                } else {
+                    id
+                })
+            };
+
+            let lhs = operand_id(binary.lhs)?;
+            let rhs = operand_id(binary.rhs)?;
+            let operator: &[u8] = match binary.operator {
+                BinaryOperator::Addition(_) => b" + ",
+                BinaryOperator::Subtraction(_) => b" - ",
+                BinaryOperator::Multiplication(_) => b" * ",
+                BinaryOperator::Division(_) => b" / ",
+                BinaryOperator::Modulo(_) => b" % ",
+                _ => b" ** ",
+            };
+
+            concat_word!(lhs.as_bytes(), operator, rhs.as_bytes())
+        }
         _ => return get_expression_id(expression, this_class_name, resolved_names, codebase),
     })
+}
+
+/// Whether an offset is arithmetic over plain variables and int literals (`$i + 1`, `($i + 1) * 2`).
+fn is_arithmetic_offset(expression: &Expression<'_>) -> bool {
+    match expression.unparenthesized() {
+        Expression::Variable(Variable::Direct(_)) | Expression::Literal(Literal::Integer(_)) => true,
+        Expression::Binary(binary) => {
+            matches!(
+                binary.operator,
+                BinaryOperator::Addition(_)
+                    | BinaryOperator::Subtraction(_)
+                    | BinaryOperator::Multiplication(_)
+                    | BinaryOperator::Division(_)
+                    | BinaryOperator::Modulo(_)
+                    | BinaryOperator::Exponentiation(_)
+            ) && is_arithmetic_offset(binary.lhs)
+                && is_arithmetic_offset(binary.rhs)
+        }
+        _ => false,
+    }
 }
 
 fn get_class_constant_key(

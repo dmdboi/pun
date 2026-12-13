@@ -63,6 +63,7 @@ use mago_span::Span;
 use mago_word::Word;
 use mago_word::word;
 
+use crate::assertion::is_int_range_bound;
 use crate::intersect_simple;
 use crate::reconciler::Context;
 use crate::reconciler::map_concrete_generic_constraint;
@@ -294,7 +295,13 @@ where
                     *bool,
                 ));
             }
-            TAtomic::Scalar(TScalar::Float(float)) if float.is_general() => {
+            TAtomic::Scalar(TScalar::Float(
+                float @ (TFloat::Float
+                | TFloat::Finite
+                | TFloat::Nan
+                | TFloat::PositiveInfinite
+                | TFloat::NegativeInfinite),
+            )) => {
                 return Some(intersect_float(
                     context,
                     assertion,
@@ -1111,6 +1118,10 @@ where
             }
             TAtomic::Mixed(_) => {
                 did_remove_type = true;
+                if existing_var_type.types.iter().any(|atomic| matches!(atomic, TAtomic::Array(_))) {
+                    continue;
+                }
+
                 match assertion_type {
                     Some(assertion_type) => acceptable_types.push(assertion_type.clone()),
                     None => acceptable_types.extend(get_mixed_keyed_array().types.iter().cloned()),
@@ -1165,6 +1176,10 @@ where
 {
     if existing_var_type.is_mixed() {
         return get_arraykey();
+    }
+
+    if matches!(assertion, Assertion::IsEqual(_)) {
+        return existing_var_type.clone();
     }
 
     let mut acceptable_types = Vec::new();
@@ -1554,8 +1569,16 @@ where
             _ if loosely_equals_any_scalar(assertion, atomic) => {
                 acceptable_types.push(atomic.clone());
             }
-            TAtomic::Scalar(TScalar::Float(_)) => {
-                acceptable_types.push(atomic.clone());
+            // Keep the narrower of the two floats: `is_float()` keeps a `finite-float`, `is_nan()` turns a `float`
+            // into `nan-float` and a `finite-float` into nothing.
+            TAtomic::Scalar(TScalar::Float(existing)) => {
+                if float.contains(*existing) {
+                    acceptable_types.push(atomic.clone());
+                } else if existing.contains(*float) {
+                    acceptable_types.push(TAtomic::Scalar(TScalar::Float(*float)));
+                } else {
+                    did_remove_type = true;
+                }
             }
             // `3 == 3.0` holds, and a float loosely equals a string such as `"INF"`.
             TAtomic::Scalar(TScalar::Integer(_) | TScalar::String(_)) if matches!(assertion, Assertion::IsEqual(_)) => {
@@ -2117,6 +2140,38 @@ where
                 continue;
             }
 
+            let counted_items = known_items.as_ref().filter(|_| exact && parameters.is_none()).and_then(|items| {
+                let required = items.values().filter(|(optional, _)| !optional).count();
+                if required == items.len() {
+                    None
+                } else if count == items.len() {
+                    Some(items.iter().map(|(key, (_, value))| (*key, (false, value.clone()))).collect())
+                } else if count == required {
+                    Some(
+                        items
+                            .iter()
+                            .filter(|(_, (optional, _))| !optional)
+                            .map(|(key, item)| (*key, item.clone()))
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            });
+
+            if let Some(counted_items) = counted_items {
+                existing_var_type.remove_type(atomic);
+                existing_var_type.types.to_mut().push(TAtomic::Array(TArray::Keyed(TKeyedArray {
+                    callable: None,
+                    known_items: Some(Arc::new(counted_items)),
+                    parameters: None,
+                    non_empty: count > 0,
+                    known_non_list: *known_non_list,
+                })));
+
+                continue;
+            }
+
             if !non_empty {
                 existing_var_type.remove_type(atomic);
 
@@ -2336,6 +2391,32 @@ where
                     existing_var_type.types.to_mut().push(TAtomic::GenericParameter(generic_parameter));
                 }
             }
+            TAtomic::Scalar(TScalar::Float(float)) => {
+                existing_var_type.remove_type(atomic);
+
+                // PHP compares the int as a float. `!($f < 5)` arrives here as `$f >= 5`, so `NAN`, which fails both,
+                // stays; a separate clause drops it from `$f < 5`. A bound read from a range is never negated.
+                let bound = value as f64;
+                let holds = |number: f64| match (is_less_than, or_equal) {
+                    (true, false) => number < bound,
+                    (true, true) => number <= bound,
+                    (false, false) => number > bound,
+                    (false, true) => number >= bound,
+                };
+
+                match float.get_literal_value().filter(|number| !number.is_nan()) {
+                    Some(number) if holds(number) => existing_var_type.types.to_mut().push(atomic.clone()),
+                    Some(_) => redundant = false,
+                    None => {
+                        redundant = false;
+                        let excluded = if is_less_than { TFloat::PositiveInfinite } else { TFloat::NegativeInfinite };
+                        let kept = if assertion.is_negatable() { vec![*float] } else { float.without(TFloat::Nan) };
+                        for part in kept.into_iter().flat_map(|part| part.without(excluded)) {
+                            existing_var_type.types.to_mut().push(TAtomic::Scalar(TScalar::Float(part)));
+                        }
+                    }
+                }
+            }
             _ => redundant = false,
         }
     }
@@ -2343,6 +2424,7 @@ where
     if redundant || existing_var_type.types.is_empty() {
         if let Some(key) = key
             && let Some(span) = span
+            && !is_int_range_bound(assertion)
         {
             trigger_issue_for_impossible(context, old_var_type_atom, key, assertion, redundant, negated, span);
         }

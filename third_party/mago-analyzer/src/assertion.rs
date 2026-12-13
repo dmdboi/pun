@@ -17,6 +17,7 @@ use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
+use mago_codex::ttype::atomic::scalar::float::TFloat;
 use mago_codex::ttype::atomic::scalar::int::TInteger;
 use mago_codex::ttype::atomic::scalar::string::TString;
 use mago_codex::ttype::atomic::scalar::string::TStringCasing;
@@ -129,7 +130,11 @@ where
             }
 
             // Collect `@assert` assertions.
-            if_types.extend(process_custom_assertions(call.span(), artifacts));
+            let custom_assertions = process_custom_assertions(call.span(), artifacts);
+            if !custom_assertions.is_empty() {
+                if_types.clear();
+                if_types.extend(custom_assertions);
+            }
 
             match call {
                 // If the function does not have any, try collecting
@@ -357,22 +362,28 @@ where
                 }
             }
             BinaryOperator::GreaterThan(_) | BinaryOperator::GreaterThanOrEqual(_) => {
-                return scrape_greater_than_assertions(
+                let mut assertions = scrape_greater_than_assertions(
                     binary.lhs,
                     &binary.operator,
                     binary.rhs,
                     artifacts,
                     assertion_context,
                 );
+                add_not_nan_assertions(binary.lhs, binary.rhs, artifacts, assertion_context, &mut assertions);
+
+                return assertions;
             }
             BinaryOperator::LessThan(_) | BinaryOperator::LessThanOrEqual(_) => {
-                return scrape_lesser_than_assertions(
+                let mut assertions = scrape_lesser_than_assertions(
                     binary.lhs,
                     &binary.operator,
                     binary.rhs,
                     artifacts,
                     assertion_context,
                 );
+                add_not_nan_assertions(binary.lhs, binary.rhs, artifacts, assertion_context, &mut assertions);
+
+                return assertions;
             }
             BinaryOperator::Instanceof(_) => {
                 return scrape_instanceof_assertions(binary.lhs, binary.rhs, artifacts, assertion_context);
@@ -493,7 +504,10 @@ fn process_custom_assertions(expression_span: Span, artifacts: &AnalysisArtifact
         !assertion_set.is_empty()
     });
 
-    if let Some(if_false_assertions) = artifacts.if_false_assertions.get(&range) {
+    // Several variables in `@assert-if-false` are not each narrowed in the true branch: one failing is enough
+    if let Some(if_false_assertions) = artifacts.if_false_assertions.get(&range)
+        && if_false_assertions.len() == 1
+    {
         for (variable, assertion_set) in if_false_assertions {
             for assertion_group in assertion_set {
                 // an overwrite has no negation to narrow the truthy branch with
@@ -544,12 +558,14 @@ where
     let function_name = ascii_lowercase_word(function_identifier.value());
     let resolved_function_name = ascii_lowercase_word(assertion_context.resolved_names.get(function_identifier));
     let should_check_against_unresolved = function_identifier.is_local()
+        && !assertion_context.resolved_names.is_imported(function_identifier)
         && !assertion_context.codebase.function_exists(resolved_function_name.as_bytes());
 
-    let function_metadata = assertion_context
-        .codebase
-        .get_function(resolved_function_name.as_bytes())
-        .or_else(|| assertion_context.codebase.get_function(function_name.as_bytes()));
+    let function_metadata = assertion_context.codebase.get_function(resolved_function_name.as_bytes()).or_else(|| {
+        should_check_against_unresolved
+            .then(|| assertion_context.codebase.get_function(function_name.as_bytes()))
+            .flatten()
+    });
     let argument = |position: usize| get_argument_for_parameter(function_call, function_metadata, position);
 
     let is_subclass_of_call = (should_check_against_unresolved && function_name.as_bytes() == b"is_subclass_of")
@@ -592,6 +608,24 @@ where
         }
     }
 
+    // `is_finite()` only says the float it got is none of `INF`, `-INF` and `NAN`: an int or a numeric string
+    // (coerced outside strict types) stays what it was.
+    if ((should_check_against_unresolved && function_name.as_bytes() == b"is_finite")
+        || resolved_function_name.as_bytes() == b"is_finite")
+        && let Some(argument) = argument(0)
+        && let Some(variable_id) = assertion_context.get_expression_id(argument)
+    {
+        if_types.insert(
+            variable_id,
+            [TFloat::PositiveInfinite, TFloat::NegativeInfinite, TFloat::Nan]
+                .into_iter()
+                .map(|special| vec![Assertion::IsNotType(TAtomic::Scalar(TScalar::Float(special)))])
+                .collect(),
+        );
+
+        return if_types;
+    }
+
     let (argument_variable_id_position, function_assertions) = {
         let ctype_assertion = |asserted: TString| {
             let asserted = TAtomic::Scalar(TScalar::String(asserted));
@@ -629,6 +663,14 @@ where
                 ))))]))
             }
             b"is_countable" => Some((0, vec![Assertion::Countable])),
+            b"is_infinite" => Some((
+                0,
+                vec![
+                    Assertion::IsType(TAtomic::Scalar(TScalar::Float(TFloat::PositiveInfinite))),
+                    Assertion::IsType(TAtomic::Scalar(TScalar::Float(TFloat::NegativeInfinite))),
+                ],
+            )),
+            b"is_nan" => Some((0, vec![Assertion::IsType(TAtomic::Scalar(TScalar::Float(TFloat::Nan)))])),
             b"ctype_digit" => {
                 ctype_assertion(TString::general_with_props(true, false, false, false, TStringCasing::Unspecified))
             }
@@ -639,6 +681,9 @@ where
                 ctype_assertion(TString::general_with_props(false, false, true, false, TStringCasing::Uppercase))
             }
             b"count" => Some((0, vec![Assertion::HasAtLeastCount(1)])),
+            // With an explicit encoding, a stateful one (`ISO-2022-JP`) counts its escape sequences as no characters.
+            b"strlen" => Some((0, vec![Assertion::StringLengthGreaterThanOrEqual(1)])),
+            b"mb_strlen" if argument(1).is_none() => Some((0, vec![Assertion::StringLengthGreaterThanOrEqual(1)])),
             b"function_exists" => {
                 Some((0, vec![Assertion::IsType(TAtomic::Scalar(TScalar::String(TString::callable())))]))
             }
@@ -680,15 +725,25 @@ where
                     };
 
                     let object_type = resolved.get_object_type(assertion_context.codebase);
+                    let names_template = matches!(
+                        atomic,
+                        TAtomic::GenericParameter(_)
+                            | TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::Generic { .. }))
+                    );
+                    let assertion = if resolved.fqcn.is_some()
+                        && (resolved.is_from_literal_class_string() || (resolved.is_final && !names_template))
+                    {
+                        Assertion::IsType
+                    } else {
+                        Assertion::IsIdentical
+                    };
 
                     if allow_string {
-                        assertions.push(Assertion::IsType(TAtomic::Scalar(TScalar::class_string_of_type(
-                            object_type.clone(),
-                        ))));
+                        assertions.push(assertion(TAtomic::Scalar(TScalar::class_string_of_type(object_type.clone()))));
                     }
 
                     if !(allow_string && subject_is_string_only) {
-                        assertions.push(Assertion::IsType(object_type));
+                        assertions.push(assertion(object_type));
                     }
                 }
 
@@ -1067,6 +1122,11 @@ where
         return assertions;
     }
 
+    if let Some(assertions) = scrape_string_function_result_assertions(left, right, artifacts, assertion_context, false)
+    {
+        return assertions;
+    }
+
     match resolve_count_comparison(left, right, artifacts, assertion_context) {
         (None, Some(number_on_right)) => {
             let mut if_types = WordMap::default();
@@ -1203,6 +1263,11 @@ where
     }
 
     if let Some(assertions) = scrape_string_length_equality_assertions(left, right, artifacts, assertion_context, true)
+    {
+        return assertions;
+    }
+
+    if let Some(assertions) = scrape_string_function_result_assertions(left, right, artifacts, assertion_context, true)
     {
         return assertions;
     }
@@ -1968,6 +2033,45 @@ where
     vec![if_types]
 }
 
+/// `NAN` fails `<`, `<=`, `>` and `>=`, so a float side bounded by an int literal is not `NAN` either. It goes in
+/// its own clause, so the negated branch reads "not below the bound, or `NAN`".
+fn add_not_nan_assertions<A>(
+    left: &Expression,
+    right: &Expression,
+    artifacts: &AnalysisArtifacts,
+    assertion_context: AssertionContext<'_, '_, A>,
+    assertions: &mut [WordMap<AssertionSet>],
+) {
+    for side in [left, right] {
+        if !artifacts.get_expression_type(side).is_some_and(|side_type| {
+            side_type
+                .types
+                .iter()
+                .any(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::Float(TFloat::Float | TFloat::Nan))))
+        }) {
+            continue;
+        }
+
+        let Some(id) = assertion_context.get_expression_id(side) else {
+            continue;
+        };
+
+        for and_clauses in assertions.iter_mut().filter_map(|if_types| if_types.get_mut(&id)) {
+            if and_clauses.iter().any(|clause| {
+                matches!(
+                    clause.as_slice(),
+                    [Assertion::IsLessThan(_)
+                        | Assertion::IsLessThanOrEqual(_)
+                        | Assertion::IsGreaterThan(_)
+                        | Assertion::IsGreaterThanOrEqual(_)]
+                )
+            }) {
+                and_clauses.push(vec![Assertion::IsNotType(TAtomic::Scalar(TScalar::Float(TFloat::Nan)))]);
+            }
+        }
+    }
+}
+
 fn scrape_lesser_than_assertions<A>(
     left: &Expression,
     operator: &BinaryOperator,
@@ -2031,7 +2135,9 @@ where
         }
     }
 
-    let (left_integer, right_integer) = get_comparison_literal_operand(artifacts, left, right);
+    let or_equal = matches!(operator, BinaryOperator::LessThanOrEqual(_));
+    let (left_integer, right_integer) =
+        get_comparison_literal_operand(artifacts, left, right, false, or_equal, assertion_context);
 
     if left_integer.is_none() && right_integer.is_none() {
         return vec![];
@@ -2087,15 +2193,11 @@ where
     // A non-literal bound is only a one-way implication: the assertion narrows
     // the true branch but must not narrow the negated branch.
     if let (Some(left_var_id), Some(right_int)) = (left_id, &right_integer) {
-        let use_range_bounds = right_id.is_some();
-
         let assertion_result = if matches!(operator, BinaryOperator::LessThanOrEqual(_)) {
             match *right_int {
                 TInteger::Literal(count) => Some((Assertion::IsLessThanOrEqual(count), count)),
-                TInteger::To(upper_bound) if use_range_bounds => {
-                    Some((Assertion::IsLessThanOrEqualFromBound(upper_bound), upper_bound))
-                }
-                TInteger::Range(_, upper_bound) if use_range_bounds => {
+                TInteger::To(upper_bound) => Some((Assertion::IsLessThanOrEqualFromBound(upper_bound), upper_bound)),
+                TInteger::Range(_, upper_bound) => {
                     Some((Assertion::IsLessThanOrEqualFromBound(upper_bound), upper_bound))
                 }
                 _ => None,
@@ -2103,11 +2205,11 @@ where
         } else {
             match *right_int {
                 TInteger::Literal(count) => Some((Assertion::IsLessThan(count), count)),
-                TInteger::To(upper_bound) if use_range_bounds => {
-                    Some((Assertion::IsLessThanFromBound(upper_bound), upper_bound))
-                }
-                TInteger::Range(_, upper_bound) if use_range_bounds => {
-                    Some((Assertion::IsLessThanFromBound(upper_bound), upper_bound))
+                TInteger::To(upper_bound) => Some((Assertion::IsLessThanFromBound(upper_bound), upper_bound)),
+                TInteger::Range(_, upper_bound) => Some((Assertion::IsLessThanFromBound(upper_bound), upper_bound)),
+                // Below an int is below `PHP_INT_MAX`, so `$a + 1` cannot overflow.
+                _ if assertion_context.strict_arithmetic && right_int.get_maximum_value().is_none() => {
+                    Some((Assertion::IsLessThanFromBound(i64::MAX), i64::MAX))
                 }
                 _ => None,
             }
@@ -2115,7 +2217,8 @@ where
 
         if let Some((assertion, bound)) = assertion_result {
             let mut is_redundant = false;
-            if !right_int.is_literal()
+            if !is_int_range_bound(&assertion)
+                && !right_int.is_literal()
                 && let Some(left_int) = &left_integer
                 && let Some(max_val) = left_int.get_maximum_value()
             {
@@ -2134,31 +2237,24 @@ where
 
     // Generate assertions for the right variable based on the left variable's type.
     // For an expression `$a < $b`, this asserts `$b` is greater than the lower bound of `$a`.
-    // Range bounds are NOT used here: using `$a`'s lower bound to assert `$b > min($a)` is
-    // correct for the true branch, but when negated gives `$b <= min($a)` which is wrong
-    // (the false branch only implies `$b <= $a`, not `$b <= min($a)`).
+    // As above, a non-literal bound only narrows the true branch.
     if let (Some(right_var_id), Some(left_int)) = (right_id, &left_integer) {
-        let use_range_bounds = false;
-
         let assertion_result = if matches!(operator, BinaryOperator::LessThanOrEqual(_)) {
             match *left_int {
                 TInteger::Literal(count) => Some((Assertion::IsGreaterThanOrEqual(count), count)),
-                TInteger::From(lower_bound) if use_range_bounds => {
-                    Some((Assertion::IsGreaterThanOrEqual(lower_bound), lower_bound))
-                }
-                TInteger::Range(lower_bound, _) if use_range_bounds => {
-                    Some((Assertion::IsGreaterThanOrEqual(lower_bound), lower_bound))
+                TInteger::From(lower_bound) | TInteger::Range(lower_bound, _) => {
+                    Some((Assertion::IsGreaterThanOrEqualFromBound(lower_bound), lower_bound))
                 }
                 _ => None,
             }
         } else {
             match *left_int {
                 TInteger::Literal(count) => Some((Assertion::IsGreaterThan(count), count)),
-                TInteger::From(lower_bound) if use_range_bounds => {
-                    Some((Assertion::IsGreaterThan(lower_bound), lower_bound))
+                TInteger::From(lower_bound) | TInteger::Range(lower_bound, _) => {
+                    Some((Assertion::IsGreaterThanFromBound(lower_bound), lower_bound))
                 }
-                TInteger::Range(lower_bound, _) if use_range_bounds => {
-                    Some((Assertion::IsGreaterThan(lower_bound), lower_bound))
+                _ if assertion_context.strict_arithmetic && left_int.get_minimum_value().is_none() => {
+                    Some((Assertion::IsGreaterThanFromBound(i64::MIN), i64::MIN))
                 }
                 _ => None,
             }
@@ -2166,7 +2262,8 @@ where
 
         if let Some((assertion, bound)) = assertion_result {
             let mut is_redundant = false;
-            if !left_int.is_literal()
+            if !is_int_range_bound(&assertion)
+                && !left_int.is_literal()
                 && let Some(right_int) = &right_integer
                 && let Some(min_val) = right_int.get_minimum_value()
             {
@@ -2178,7 +2275,7 @@ where
             }
 
             if !is_redundant {
-                if_types.insert(right_var_id, vec![vec![assertion]]);
+                if_types.entry(right_var_id).or_default().push(vec![assertion]);
             }
         }
     }
@@ -2249,7 +2346,9 @@ where
         }
     }
 
-    let (left_integer, right_integer) = get_comparison_literal_operand(artifacts, left, right);
+    let or_equal = matches!(operator, BinaryOperator::GreaterThanOrEqual(_));
+    let (left_integer, right_integer) =
+        get_comparison_literal_operand(artifacts, left, right, true, or_equal, assertion_context);
 
     if left_integer.is_none() && right_integer.is_none() {
         return vec![];
@@ -2306,15 +2405,13 @@ where
     if let Some(right_int) = &right_integer
         && let Some(left_var_id) = assertion_context.get_expression_id(left)
     {
-        let use_range_bounds = assertion_context.get_expression_id(right).is_some();
-
         let assertion_result = if matches!(operator, BinaryOperator::GreaterThanOrEqual(_)) {
             match *right_int {
                 TInteger::Literal(count) => Some((Assertion::IsGreaterThanOrEqual(count), count)),
-                TInteger::From(lower_bound) if use_range_bounds => {
+                TInteger::From(lower_bound) => {
                     Some((Assertion::IsGreaterThanOrEqualFromBound(lower_bound), lower_bound))
                 }
-                TInteger::Range(lower_bound, _) if use_range_bounds => {
+                TInteger::Range(lower_bound, _) => {
                     Some((Assertion::IsGreaterThanOrEqualFromBound(lower_bound), lower_bound))
                 }
                 _ => None,
@@ -2322,11 +2419,11 @@ where
         } else {
             match *right_int {
                 TInteger::Literal(count) => Some((Assertion::IsGreaterThan(count), count)),
-                TInteger::From(lower_bound) if use_range_bounds => {
-                    Some((Assertion::IsGreaterThanFromBound(lower_bound), lower_bound))
-                }
-                TInteger::Range(lower_bound, _) if use_range_bounds => {
-                    Some((Assertion::IsGreaterThanFromBound(lower_bound), lower_bound))
+                TInteger::From(lower_bound) => Some((Assertion::IsGreaterThanFromBound(lower_bound), lower_bound)),
+                TInteger::Range(lower_bound, _) => Some((Assertion::IsGreaterThanFromBound(lower_bound), lower_bound)),
+                // Above an int is above `PHP_INT_MIN`, so `$a - 1` cannot overflow.
+                _ if assertion_context.strict_arithmetic && right_int.get_minimum_value().is_none() => {
+                    Some((Assertion::IsGreaterThanFromBound(i64::MIN), i64::MIN))
                 }
                 _ => None,
             }
@@ -2334,7 +2431,8 @@ where
 
         if let Some((assertion, bound)) = assertion_result {
             let mut is_redundant = false;
-            if !right_int.is_literal()
+            if !is_int_range_bound(&assertion)
+                && !right_int.is_literal()
                 && let Some(left_int) = &left_integer
                 && let Some(min_val) = left_int.get_minimum_value()
             {
@@ -2358,15 +2456,11 @@ where
     if let Some(left_int) = &left_integer
         && let Some(right_var_id) = assertion_context.get_expression_id(right)
     {
-        let use_range_bounds = assertion_context.get_expression_id(left).is_some();
-
         let assertion_result = if matches!(operator, BinaryOperator::GreaterThanOrEqual(_)) {
             match *left_int {
                 TInteger::Literal(count) => Some((Assertion::IsLessThanOrEqual(count), count)),
-                TInteger::To(upper_bound) if use_range_bounds => {
-                    Some((Assertion::IsLessThanOrEqualFromBound(upper_bound), upper_bound))
-                }
-                TInteger::Range(_, upper_bound) if use_range_bounds => {
+                TInteger::To(upper_bound) => Some((Assertion::IsLessThanOrEqualFromBound(upper_bound), upper_bound)),
+                TInteger::Range(_, upper_bound) => {
                     Some((Assertion::IsLessThanOrEqualFromBound(upper_bound), upper_bound))
                 }
                 _ => None,
@@ -2374,11 +2468,10 @@ where
         } else {
             match *left_int {
                 TInteger::Literal(count) => Some((Assertion::IsLessThan(count), count)),
-                TInteger::To(upper_bound) if use_range_bounds => {
-                    Some((Assertion::IsLessThanFromBound(upper_bound), upper_bound))
-                }
-                TInteger::Range(_, upper_bound) if use_range_bounds => {
-                    Some((Assertion::IsLessThanFromBound(upper_bound), upper_bound))
+                TInteger::To(upper_bound) => Some((Assertion::IsLessThanFromBound(upper_bound), upper_bound)),
+                TInteger::Range(_, upper_bound) => Some((Assertion::IsLessThanFromBound(upper_bound), upper_bound)),
+                _ if assertion_context.strict_arithmetic && left_int.get_maximum_value().is_none() => {
+                    Some((Assertion::IsLessThanFromBound(i64::MAX), i64::MAX))
                 }
                 _ => None,
             }
@@ -2386,7 +2479,8 @@ where
 
         if let Some((assertion, bound)) = assertion_result {
             let mut is_redundant = false;
-            if !left_int.is_literal()
+            if !is_int_range_bound(&assertion)
+                && !left_int.is_literal()
                 && let Some(right_int) = &right_integer
                 && let Some(max_val) = right_int.get_maximum_value()
             {
@@ -2398,7 +2492,7 @@ where
             }
 
             if !is_redundant {
-                if_types.insert(right_var_id, vec![vec![assertion]]);
+                if_types.entry(right_var_id).or_default().push(vec![assertion]);
             }
         }
     }
@@ -2486,6 +2580,7 @@ where
             expression => {
                 if let Some(expression_type) = artifacts.get_expression_type(expression) {
                     let mut assertions = vec![];
+                    let names_one_class = expression_type.types.len() == 1;
                     for atomic in expression_type.types.as_ref() {
                         let Some(name) = get_class_name_from_atomic(context.codebase, atomic) else {
                             continue;
@@ -2503,7 +2598,10 @@ where
                         // class. Otherwise, the rhs may name a subclass, so a failed check says
                         // nothing about the lhs: use an identity assertion, whose negation does
                         // not remove the type.
-                        if name.fqcn.is_some() && (name.is_from_literal_class_string() || name.is_final) {
+                        if names_one_class
+                            && name.fqcn.is_some()
+                            && (name.is_from_literal_class_string() || name.is_final)
+                        {
                             assertions.push(Assertion::IsType(object_type));
                         } else {
                             assertions.push(Assertion::IsIdentical(object_type));
@@ -2558,23 +2656,101 @@ where
     }
 }
 
-fn get_comparison_literal_operand(
+/// The ints compared on each side. Under `strict_arithmetic` a plain `int` is kept too, since it is still below
+/// `PHP_INT_MAX` and above `PHP_INT_MIN`.
+fn get_comparison_literal_operand<A>(
     artifacts: &AnalysisArtifacts,
     left: &Expression,
     right: &Expression,
+    left_is_greater: bool,
+    or_equal: bool,
+    assertion_context: AssertionContext<'_, '_, A>,
 ) -> (Option<TInteger>, Option<TInteger>) {
-    (get_expression_integer_value(artifacts, left), get_expression_integer_value(artifacts, right))
+    let operand = |expression: &Expression, variable: &Expression, variable_is_greater: bool| {
+        let integer = artifacts.get_expression_type(expression).and_then(|union| {
+            union.get_single_int().or_else(|| {
+                union
+                    .types
+                    .iter()
+                    .all(TAtomic::is_int)
+                    .then(|| TInteger::from_bounds(union.get_minimum_int_value(), union.get_maximum_int_value()))
+            })
+        });
+
+        get_literal_integer_value(expression)
+            .or(match integer {
+                Some(TInteger::Unspecified) => assertion_context.strict_arithmetic.then_some(TInteger::Unspecified),
+                integer => integer,
+            })
+            .or_else(|| {
+                get_float_bound(
+                    artifacts,
+                    expression,
+                    variable,
+                    variable_is_greater != or_equal,
+                )
+            })
+    };
+
+    (operand(left, right, !left_is_greater), operand(right, left, left_is_greater))
+}
+
+/// The int bound a finite float literal sets: `$n > 0.5` and `$n <= 0.5` hold for an int exactly when they hold for
+/// `floor(0.5)`, `$n >= 0.5` and `$n < 0.5` for `ceil(0.5)`.
+///
+/// A fractional bound is left out when the compared value holds a float literal, which it would misjudge, and
+/// between -1 and 0, where `null < -0.5` holds but `null < 0` does not.
+fn get_float_bound(
+    artifacts: &AnalysisArtifacts,
+    expression: &Expression,
+    variable: &Expression,
+    round_down: bool,
+) -> Option<TInteger> {
+    let value = match unwrap_expression(expression) {
+        Expression::Literal(Literal::Float(float)) => *float.value,
+        Expression::UnaryPrefix(UnaryPrefix { operator: UnaryPrefixOperator::Negation(_), operand }) => {
+            let Expression::Literal(Literal::Float(float)) = unwrap_expression(operand) else {
+                return None;
+            };
+
+            -*float.value
+        }
+        _ => match artifacts.get_expression_type(expression)?.types.as_ref() {
+            [TAtomic::Scalar(TScalar::Float(TFloat::Literal(value)))] => **value,
+            _ => return None,
+        },
+    };
+
+    if !value.is_finite() {
+        return None;
+    }
+
+    let bound = if round_down { value.floor() } else { value.ceil() };
+    if bound != value
+        && ((-1.0 < value && value < 0.0)
+            || artifacts.get_expression_type(variable).is_none_or(|variable_type| {
+                variable_type
+                    .types
+                    .iter()
+                    .any(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::Float(TFloat::Literal(_)))))
+            }))
+    {
+        return None;
+    }
+
+    let two_pow_63 = 2f64.powi(63);
+    (-two_pow_63..two_pow_63).contains(&bound).then_some(TInteger::Literal(bound as i64))
 }
 
 fn get_expression_integer_value(artifacts: &AnalysisArtifacts, expression: &Expression) -> Option<TInteger> {
-    if let Some(int) = artifacts
+    artifacts
         .get_expression_type(expression)
-        .and_then(mago_codex::ttype::union::TUnion::get_single_int)
+        .and_then(TUnion::get_single_int)
         .filter(|integer| !integer.is_unspecified())
-    {
-        return Some(int);
-    }
+        .or_else(|| get_literal_integer_value(expression))
+}
 
+fn get_literal_integer_value(expression: &Expression) -> Option<TInteger> {
     match expression {
         Expression::Literal(Literal::Integer(lit)) => lit.value.map(|v| TInteger::Literal(v as i64)),
         Expression::UnaryPrefix(UnaryPrefix { operator: UnaryPrefixOperator::Negation(_), operand }) => {
@@ -2736,6 +2912,50 @@ where
 
     let mut if_types = WordMap::default();
     if_types.insert(argument_id, assertions);
+
+    Some(vec![if_types])
+}
+
+fn scrape_string_function_result_assertions<A>(
+    left: &Expression,
+    right: &Expression,
+    artifacts: &AnalysisArtifacts,
+    assertion_context: AssertionContext<'_, '_, A>,
+    negated: bool,
+) -> Option<Vec<WordMap<AssertionSet>>>
+where
+    A: Arena,
+{
+    let literal = |expression: &Expression| {
+        artifacts
+            .get_expression_type(expression)
+            .and_then(|expression_type| expression_type.get_single_literal_string_value())
+    };
+
+    let (call, value) = match (literal(left), literal(right)) {
+        (None, Some(value)) => (left, value),
+        (Some(value), None) => (right, value),
+        _ => return None,
+    };
+
+    // PHPStan narrows the argument of `trim()` compared with `''`, not of a case function (`strtolower($s) === ''`
+    // leaves `$s` a `string`), so upstream's case functions are left out.
+    if !is_function_call_with_arguments_to_one_of(call, assertion_context, &[b"trim", b"ltrim", b"rtrim"], 1)
+        && !is_function_call_with_arguments_to_one_of(call, assertion_context, &[b"trim", b"ltrim", b"rtrim"], 2)
+    {
+        return None;
+    }
+
+    let subject_id = get_first_argument_expression_id(assertion_context, call)?;
+    let non_empty = TAtomic::Scalar(TScalar::String(TString::non_empty()));
+    let assertion = match (value.is_empty(), negated) {
+        (true, false) => Assertion::IsNotIdentical(non_empty),
+        (true, true) => Assertion::IsIdentical(non_empty),
+        _ => return None,
+    };
+
+    let mut if_types = WordMap::default();
+    if_types.insert(subject_id, vec![vec![assertion]]);
 
     Some(vec![if_types])
 }
@@ -2906,6 +3126,43 @@ where
     vec![]
 }
 
+/// For an access `$array[$key]` known to hold a value, narrows `$key` to the keys `$array` can have.
+fn get_existing_key_assertion<A>(
+    value: &Expression,
+    artifacts: &AnalysisArtifacts,
+    assertion_context: AssertionContext<'_, '_, A>,
+) -> Option<(Word, Assertion)>
+where
+    A: Arena,
+{
+    let Expression::ArrayAccess(array_access) = unwrap_expression(value) else {
+        return None;
+    };
+
+    if !matches!(unwrap_expression(array_access.index), Expression::Variable(_)) {
+        return None;
+    }
+
+    let key_id = assertion_context.get_expression_id(array_access.index)?;
+    let array_type = artifacts.get_expression_type(array_access.array)?;
+    if !array_type.types.iter().all(|atomic| matches!(atomic, TAtomic::Array(_))) {
+        return None;
+    }
+
+    let input_key_type = artifacts.get_expression_type(array_access.index)?;
+    if !input_key_type
+        .types
+        .iter()
+        .all(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::String(_) | TScalar::Integer(_))))
+    {
+        return None;
+    }
+
+    let key_type = get_possible_array_key_argument_type(array_type, input_key_type, assertion_context.codebase)?;
+
+    Some((key_id, Assertion::InArray(key_type)))
+}
+
 fn get_typed_value_equality_assertions<A>(
     left: &Expression,
     is_identity: bool,
@@ -2942,8 +3199,21 @@ where
         return vec![];
     };
 
+    let loosely_compares_arrays = !is_identity
+        && (other_value_type.types.iter().any(TAtomic::is_array)
+            || var_type.is_some_and(|var_type| var_type.types.iter().any(TAtomic::is_array)));
+    if loosely_compares_arrays {
+        return vec![];
+    }
+
     // has_typed_value_comparison selected this single atomic type.
-    let other_value_atomic = other_value_type.get_single().clone();
+    let mut other_value_atomic = other_value_type.get_single().clone();
+    if !is_identity
+        && let TAtomic::GenericParameter(parameter) = &other_value_atomic
+        && parameter.constraint.is_single()
+    {
+        other_value_atomic = parameter.constraint.get_single().clone();
+    }
     let orred_types = if is_identity {
         vec![Assertion::IsIdentical(other_value_atomic)]
     } else {
@@ -2971,6 +3241,17 @@ where
     {
         let comparison_id = Word::from(format!("*{}-{}", left.span().start.offset, right.span().end.offset).as_str());
         if_types.insert(comparison_id, vec![vec![Assertion::Truthy]]);
+    }
+
+    if is_identity && !other_value_type.has_nullish() {
+        let value = match typed_value_position {
+            OtherValuePosition::Right => left,
+            OtherValuePosition::Left => right,
+        };
+
+        if let Some((key_id, assertion)) = get_existing_key_assertion(value, artifacts, assertion_context) {
+            if_types.entry(key_id).or_default().push(vec![assertion]);
+        }
     }
 
     if if_types.is_empty() { vec![] } else { vec![if_types] }
@@ -3340,4 +3621,10 @@ where
         fetch = access.array;
     }
     Some(if_types)
+}
+
+/// Whether an assertion is the implicit `< PHP_INT_MAX` or `> PHP_INT_MIN` that `strict_arithmetic` derives from
+/// comparing with any int; it never makes a condition redundant.
+pub(crate) fn is_int_range_bound(assertion: &Assertion) -> bool {
+    matches!(assertion, Assertion::IsLessThanFromBound(i64::MAX) | Assertion::IsGreaterThanFromBound(i64::MIN))
 }

@@ -39,6 +39,7 @@ use mago_codex::ttype::get_string;
 use mago_codex::ttype::intersect_union_types;
 use mago_codex::ttype::union::TUnion;
 use mago_codex::ttype::wrap_atomic;
+use mago_codex::visibility::Visibility;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::Span;
@@ -53,6 +54,7 @@ use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::context::scope::var_has_root;
 use crate::resolver::class_name::get_class_name_from_atomic;
+use crate::resolver::property::localize_property_type;
 use crate::resolver::property::resolve_declared_property;
 use crate::utils::docblock::docblock_variant;
 use crate::utils::expression::array::get_primary_array_access_parameters;
@@ -170,6 +172,7 @@ pub fn reconcile_keyed_types<'ctx, A>(
         let mut has_count_check = false;
         let mut has_empty = false;
         let mut has_relational_comparison = false;
+        let mut has_type_check = false;
         let is_real = old_new_types.get(key).is_some_and(|v| v.eq(new_type_parts));
         let mut is_equality = is_real;
 
@@ -180,6 +183,7 @@ pub fn reconcile_keyed_types<'ctx, A>(
                 }
 
                 has_isset = has_isset || assertion.has_isset();
+                has_type_check = has_type_check || (!assertion.is_negation() && assertion.get_type().is_some());
                 has_truthy_or_falsy_or_empty = has_truthy_or_falsy_or_empty
                     || matches!(
                         assertion,
@@ -287,13 +291,27 @@ pub fn reconcile_keyed_types<'ctx, A>(
             before_adjustment
         };
 
+        let before_adjustment = match before_adjustment {
+            Some(existing)
+                if did_type_exist
+                    && existing.has_null()
+                    && reads_non_null_property(context, block_context, key_str) =>
+            {
+                Some(Rc::new(existing.to_non_nullable()))
+            }
+            before_adjustment => before_adjustment,
+        };
+
         let mut result_type = before_adjustment.as_deref().map(Cow::Borrowed);
         for (i, new_type_part_parts) in new_type_parts.iter().enumerate() {
             let mut orred_type: Option<TUnion> = None;
 
             for assertion in new_type_part_parts {
+                // An offset or property read from its parent here may carry the parent's narrowing
+                // that this very assertion implied (`!empty($q['a'])` narrows `$q` to have `'a'`).
                 let mut report_this_assertion = can_report_issues
                     && new_type_part_parts.len() == 1
+                    && (did_type_exist || !matches!(assertion, Assertion::IsIsset | Assertion::IsEqualIsset))
                     && referenced_var_ids.contains(key)
                     && active_new_types.get(key).is_some_and(|active_new_type| active_new_type.contains(&i));
 
@@ -567,7 +585,7 @@ pub fn reconcile_keyed_types<'ctx, A>(
             block_context.remove_variable(key_str, true, context);
             block_context.invalidate_variable_certainty(*key);
             block_context.variables_possibly_in_scope.remove(key);
-        } else if !has_object_array_access {
+        } else if !has_object_array_access || has_type_check {
             if let Some(source_id) = block_context.class_string_sources.get(key).copied() {
                 let mut object_types = Vec::new();
                 let mut all_resolved = true;
@@ -620,6 +638,81 @@ pub fn reconcile_keyed_types<'ctx, A>(
     // Parent-container updates are side effects of specification, not extra specified expressions.
     let specified = new_types.keys().copied().collect();
     block_context.apply_specified_variable_conditions(context.codebase, &specified);
+
+    refresh_offsets_of_narrowed_keys(context, &new_types, block_context, inside_loop);
+}
+
+/// Narrowing `$key` also narrows a recorded `$array[$key]`: what the array holds at the narrowed keys, kept within
+/// what earlier checks proved about the offset.
+fn refresh_offsets_of_narrowed_keys<A>(
+    context: &Context<'_, '_, A>,
+    new_types: &AssertionMap<Word, AssertionSet>,
+    block_context: &mut BlockContext<'_>,
+    inside_loop: bool,
+) where
+    A: Arena,
+{
+    for key in new_types.keys() {
+        let key_bytes = key.as_bytes();
+        if !key_bytes.starts_with(b"$")
+            || memchr::memchr3(b'[', b'-', b':', key_bytes).is_some()
+            || !block_context.locals.get(key).is_some_and(|key_type| is_literal_key_type(key_type))
+        {
+            continue;
+        }
+
+        let needle = [b"[", key_bytes, b"]"].concat();
+        let offsets = block_context
+            .locals
+            .keys()
+            .filter(|id| memchr::memmem::find(id.as_bytes(), &needle).is_some())
+            .copied()
+            .collect::<Vec<_>>();
+
+        for offset in offsets {
+            let Some(recorded) = block_context.locals.remove(&offset) else {
+                continue;
+            };
+
+            let refreshed = get_value_for_key(
+                context,
+                offset,
+                block_context,
+                new_types,
+                false,
+                false,
+                false,
+                false,
+                inside_loop,
+                &mut false,
+            )
+            .filter(|current| !current.has_mixed())
+            .and_then(|current| intersect_union_types(&recorded, &current, context.codebase))
+            .filter(|refreshed| {
+                !refreshed.is_never()
+                    && *refreshed != *recorded
+                    && union_comparator::is_contained_by(
+                        context.codebase,
+                        refreshed,
+                        &recorded,
+                        false,
+                        false,
+                        false,
+                        &mut ComparisonResult::new(),
+                    )
+            });
+
+            block_context.locals.insert(offset, refreshed.map_or(recorded, Rc::new));
+        }
+    }
+}
+
+fn is_literal_key_type(key_type: &TUnion) -> bool {
+    key_type.types.iter().all(|atomic| match atomic {
+        TAtomic::Scalar(TScalar::String(TString { literal: Some(TStringLiteral::Value(_)), .. })) => true,
+        TAtomic::Scalar(TScalar::Integer(integer)) => integer.get_literal_value().is_some(),
+        _ => false,
+    })
 }
 
 fn reconcile_optional_entry_type<A>(
@@ -820,7 +913,16 @@ fn adjust_array_offset(
 
     for mut base_atomic_type in atomic_types {
         match &mut base_atomic_type {
-            TAtomic::Array(TArray::Keyed(TKeyedArray { known_items, .. })) => {
+            TAtomic::Array(TArray::Keyed(TKeyedArray { known_items, parameters, .. })) => {
+                if parameters.is_none()
+                    && !optional
+                    && !result_type.has_null()
+                    && !result_type.possibly_undefined()
+                    && known_items.as_ref().is_none_or(|known_items| !known_items.contains_key(&dictkey))
+                {
+                    continue;
+                }
+
                 if let Some(known_items) = known_items {
                     let known_items = Arc::make_mut(known_items);
                     if let Some((existing_optional, existing_item_type)) = known_items.get(&dictkey) {
@@ -919,6 +1021,7 @@ fn adjust_array_offset(
                     || base_atomic_type.is_object_type()
                     || base_atomic_type.is_string()
                     || matches!(base_atomic_type, TAtomic::Variable(_))
+                    || (matches!(base_atomic_type, TAtomic::Null) && result_type.has_null())
                 {
                     compatible_types.push(base_atomic_type);
                 }
@@ -1003,6 +1106,7 @@ fn adjust_array_type_for_missing_key(
         return;
     };
 
+    let base_possibly_undefined = existing_type.possibly_undefined();
     existing_type.types.to_mut().retain_mut(|base_atomic_type| {
         match base_atomic_type {
             TAtomic::Array(TArray::Keyed(TKeyedArray { known_items, parameters, .. })) => {
@@ -1054,7 +1158,7 @@ fn adjust_array_type_for_missing_key(
                 changed_var_ids,
                 &wrap_atomic(base_atomic_type.clone()),
                 codebase,
-                false,
+                base_possibly_undefined,
             );
         }
 
@@ -1134,6 +1238,7 @@ fn adjust_object_property_type<A>(
                     get_property_type(
                         context,
                         named.get_name(),
+                        named.get_type_parameters().unwrap_or_default(),
                         property_name,
                         true, // `instance_access`: assertions on `$obj->prop`
                         block_context.scope.get_class_like_name(),
@@ -1250,7 +1355,15 @@ fn add_nested_assertions(
         .filter(|(key, assertions)| {
             let bytes = key.as_bytes();
             (bytes.contains(&b'[') || memchr::memmem::find(bytes, b"->").is_some())
-                && matches!(assertions[0][0], Assertion::IsEqualIsset | Assertion::IsIsset | Assertion::ArrayKeyExists)
+                && (matches!(
+                    assertions[0][0],
+                    Assertion::IsEqualIsset | Assertion::IsIsset | Assertion::ArrayKeyExists
+                ) || assertions.iter().any(|clause| {
+                    matches!(
+                        clause.as_slice(),
+                        [Assertion::IsEqualIsset | Assertion::IsIsset | Assertion::ArrayKeyExists]
+                    )
+                }))
         })
         .map(|(key, assertions)| {
             let only_isset_assertions = assertions.iter().all(|clause| {
@@ -1595,7 +1708,7 @@ where
             return Some((**t).clone());
         }
 
-        return None;
+        memchr::memmem::find(key_str, b"::")?;
     }
 
     key_parts.reverse();
@@ -1839,6 +1952,19 @@ where
                         }
                     } else if matches!(existing_key_type_part, TAtomic::Scalar(TScalar::String(_))) {
                         new_base_type_candidate = get_string();
+
+                        if has_isset || has_inverted_isset || has_inverted_key_exists {
+                            if has_inverted_isset && new_base_key_atom == key {
+                                new_base_type_candidate = add_union_type(
+                                    new_base_type_candidate,
+                                    &get_null(),
+                                    context.codebase,
+                                    CombinerOptions::default(),
+                                );
+                            }
+
+                            new_base_type_candidate.set_possibly_undefined(true, None);
+                        }
                     } else if existing_key_type_part.is_never() || existing_key_type_part.is_mixed_isset_from_loop() {
                         return Some(get_mixed_maybe_from_loop(inside_loop));
                     } else if let TAtomic::Object(TObject::Named(_)) = existing_key_type_part {
@@ -1878,6 +2004,13 @@ where
                         }
                     } else if has_isset && existing_key_type_part.is_mixed() {
                         return Some(get_mixed());
+                    } else if matches!(existing_key_type_part, TAtomic::Null)
+                        && !has_isset
+                        && !has_inverted_isset
+                        && !has_inverted_key_exists
+                    {
+                        // An offset of null reads null.
+                        new_base_type_candidate = get_null();
                     } else {
                         continue;
                     }
@@ -1940,6 +2073,7 @@ where
                             class_property_type = get_property_type(
                                 context,
                                 fq_class_name,
+                                named_object.get_type_parameters().unwrap_or_default(),
                                 property_name,
                                 divider == b"->",
                                 block_context.scope.get_class_like_name(),
@@ -1983,6 +2117,7 @@ where
 fn get_property_type<A>(
     context: &Context<'_, '_, A>,
     classlike_name: Word,
+    type_parameters: &[TUnion],
     property_name_str: &[u8],
     instance_access: bool,
     scope: Option<Word>,
@@ -2008,6 +2143,16 @@ where
             ..Default::default()
         },
     );
+
+    if !type_parameters.is_empty() && !resolution.declaring_class.template_types.is_empty() {
+        property_type = localize_property_type(
+            context,
+            &property_type,
+            type_parameters,
+            class_metadata,
+            resolution.declaring_class,
+        );
+    }
 
     Some(property_type)
 }
@@ -2276,6 +2421,54 @@ where
 /// Whether what is known of `$object->property` still holds after `$object` was narrowed: it is the same object, so
 /// narrowing it to a subtype keeps the property, unless the classes declare the property differently or its type
 /// names a template the narrowing may bind.
+/// Whether `$a->b` reads a property that is never null now that `$a` is not null: a narrowing
+/// remembered while `$a` could be null may hold a null that only a null `$a` gave.
+fn reads_non_null_property<A>(context: &Context<'_, '_, A>, block_context: &BlockContext<'_>, key: &[u8]) -> bool
+where
+    A: Arena,
+{
+    let Some(position) = memchr::memmem::rfind(key, b"->") else {
+        return false;
+    };
+
+    let name = &key[position + 2..];
+    if name.is_empty() || !name.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_') {
+        return false;
+    }
+
+    let Some(parent_type) = block_context.locals.get(&word(&key[..position])) else {
+        return false;
+    };
+
+    let never_null = |union: &TUnion| !union.has_nullish() && !union.has_template_types();
+    !parent_type.types.is_empty()
+        && parent_type.types.iter().all(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(named)) => {
+                let property_name = concat_word!(b"$", name);
+
+                !context
+                    .codebase
+                    .get_class_like(named.name.as_bytes())
+                    .is_some_and(|class| class.magic_property_ids.contains_key(&property_name))
+                    && context
+                        .codebase
+                        .get_declaring_property(named.name.as_bytes(), property_name.as_bytes())
+                        .is_some_and(|property| {
+                            property.read_visibility == Visibility::Public
+                                && property
+                                    .type_metadata
+                                    .as_ref()
+                                    .is_some_and(|type_metadata| never_null(&type_metadata.type_union))
+                        })
+            }
+            TAtomic::Object(TObject::WithProperties(shape)) => shape
+                .known_properties
+                .get(&word(name))
+                .is_some_and(|(optional, property_type)| !optional && never_null(property_type)),
+            _ => false,
+        })
+}
+
 pub(crate) fn narrowing_keeps_property(
     codebase: &CodebaseMetadata,
     before: Option<&TUnion>,

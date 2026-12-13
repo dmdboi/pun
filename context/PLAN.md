@@ -248,7 +248,7 @@ All from Pushpak unless marked "assistant's call"; dated 2026-10-17 unless given
 - **Extensions** (2026-11-15, plan/extensions.md): Laravel, Pest and PHPUnit support sits behind one Rust `Extension`
   trait, compiled in. A project turns them on only in pun.toml's `[extensions]`; `pun extension list` shows which are
   on and why. Mockery, Livewire, Filament and the like come later as extensions.
-- **Mago** from crates.io, pinned `=1.65.1`, bumped together; mago-analyzer, mago-codex, mago-syntax and
+- **Mago** from crates.io, pinned `=1.66.2`, bumped together; mago-analyzer, mago-codex, mago-syntax and
   mago-phpdoc-syntax are vendored with patches in `third_party/`, each with its PATCHES.md.
 - **FrankenPHP** (for the later `pun run`): link libphp through a Rust SAPI first, FrankenPHP later (assistant's call).
 

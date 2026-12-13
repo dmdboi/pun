@@ -5,7 +5,12 @@ use foldhash::HashMap;
 use mago_algebra::AssertionMap;
 use mago_algebra::clause::Clause;
 use mago_allocator::Arena;
+use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::TType;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::scalar::TScalar;
+use mago_codex::ttype::atomic::scalar::float::TFloat;
+use mago_codex::ttype::atomic::scalar::int::TInteger;
 use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combine_union_types_rc;
 use mago_codex::ttype::combiner::CombinerOptions;
@@ -17,6 +22,7 @@ use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Switch;
@@ -56,7 +62,10 @@ use crate::utils::conditional;
 use crate::utils::expression::get_expression_id;
 use crate::utils::expression::get_root_expression_id;
 use crate::utils::misc::check_for_paradox;
+use crate::utils::misc::unwrap_expression;
 use crate::utils::symbol_existence::extract_function_constant_existence;
+
+const SATURATED_CASE_LIMIT: usize = 200;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Switch<'arena> {
     fn analyze<'ctx, A>(
@@ -98,6 +107,7 @@ where
     seen_case_condition_types: Vec<(Rc<TUnion>, Span)>,
     has_default_case: bool,
     property_exits: Vec<crate::property_initialization::Markers>,
+    has_always_matching_case: bool,
 }
 
 impl<'anlyz, 'ctx, 'arena, A> SwitchAnalyzer<'anlyz, 'ctx, 'arena, A>
@@ -134,6 +144,7 @@ where
             seen_case_condition_types: vec![],
             has_default_case: false,
             property_exits: Vec::new(),
+            has_always_matching_case: false,
         }
     }
 
@@ -239,6 +250,7 @@ where
             all_options_exit &= fallthrough_exits;
         }
         let is_exhaustive = self.has_default_case
+            || self.has_always_matching_case
             || self.running_else_context.locals.get(&subject_id).is_some_and(|t| t.is_never())
             || root_subject_id
                 .as_ref()
@@ -477,7 +489,17 @@ where
 
         if let Some(case_condition) = switch_case.expression() {
             let mut condition_context = None;
-            if original_subject_type.is_true() && !self.negated_clauses.is_empty() {
+            let reads_variables = !matches!(
+                unwrap_expression(case_condition),
+                Expression::Literal(_)
+                    | Expression::ConstantAccess(_)
+                    | Expression::Access(Access::ClassConstant(_))
+                    | Expression::MagicConstant(_)
+            );
+            if !self.negated_clauses.is_empty()
+                && (original_subject_type.is_true()
+                    || (reads_variables && self.negated_clauses.len() < SATURATED_CASE_LIMIT))
+            {
                 let mut negated_context = self.block_context.clone();
                 let (assertions, active_assertions) = mago_algebra::find_satisfying_assignments_iter(
                     self.negated_clauses.iter(),
@@ -509,13 +531,7 @@ where
                 }
 
                 if let Some(condition_type) = self.artifacts.get_rc_expression_type(previous_empty_case.expression)
-                    && !can_expression_types_be_identical(
-                        self.context.codebase,
-                        original_subject_type.as_ref(),
-                        condition_type.as_ref(),
-                        false,
-                        true,
-                    )
+                    && !case_can_match(self.context.codebase, original_subject_type.as_ref(), condition_type.as_ref())
                 {
                     report_never_matching_switch_case(
                         self.context,
@@ -570,19 +586,11 @@ where
                 result = Some(false);
             }
 
-            case_has_direct_entry = result != Some(false) && (!condition_is_duplicate || has_non_duplicate_empty_case);
-
             if result.is_none()
                 && let Some(condition_type) = self.artifacts.get_rc_expression_type(case_condition)
             {
                 if (original_subject_type.is_true() && condition_type.is_always_falsy())
-                    || !can_expression_types_be_identical(
-                        self.context.codebase,
-                        original_subject_type.as_ref(),
-                        condition_type.as_ref(),
-                        false,
-                        true,
-                    )
+                    || !case_can_match(self.context.codebase, original_subject_type.as_ref(), condition_type.as_ref())
                 {
                     result = Some(false);
 
@@ -610,32 +618,34 @@ where
                             .with_note("The switch subject's type has been fully exhausted by previous cases.")
                             .with_help("Remove this case or ensure that the switch subject's type can still match it."),
                     );
-                } else if !is_last
-                    && ((original_subject_type.is_true() && condition_type.is_always_truthy())
-                        || is_always_identical_to(condition_type.as_ref(), original_subject_type.as_ref()))
+                } else if (original_subject_type.is_true() && condition_type.is_always_truthy())
+                    || is_always_identical_to(condition_type.as_ref(), original_subject_type.as_ref())
                 {
                     result = Some(true);
+                    self.has_always_matching_case = true;
 
-                    self.context.collector.report_with_code(
-                        IssueCode::AlwaysMatchingSwitchCase,
-                        Issue::error("This switch case will always match, making subsequent cases unreachable.")
-                            .with_annotation(
-                                Annotation::primary(case_condition.span())
-                                    .with_message("This case will always match the subject."),
-                            )
-                            .with_annotation(
-                                Annotation::secondary(switch.expression.span()).with_message(format!(
+                    if !is_last {
+                        self.context.collector.report_with_code(
+                            IssueCode::AlwaysMatchingSwitchCase,
+                            Issue::error("This switch case will always match, making subsequent cases unreachable.")
+                                .with_annotation(
+                                    Annotation::primary(case_condition.span())
+                                        .with_message("This case will always match the subject."),
+                                )
+                                .with_annotation(Annotation::secondary(switch.expression.span()).with_message(format!(
                                     "Switch subject has type `{}`.",
                                     original_subject_type.get_id()
-                                )),
-                            )
-                            .with_note("All subsequent `case` and `default` statements are unreachable.")
-                            .with_help(
-                                "Remove this case or rearrange the switch cases to ensure that this case is last.",
-                            ),
-                    );
+                                )))
+                                .with_note("All subsequent `case` and `default` statements are unreachable.")
+                                .with_help(
+                                    "Remove this case or rearrange the switch cases to ensure that this case is last.",
+                                ),
+                        );
+                    }
                 }
             }
+
+            case_has_direct_entry = result != Some(false) && (!condition_is_duplicate || has_non_duplicate_empty_case);
 
             case_statements_are_reachable = has_alternate_entry || result != Some(false);
 
@@ -712,7 +722,8 @@ where
             vec![]
         };
 
-        let mut entry_clauses = if !self.negated_clauses.is_empty() && self.negated_clauses.len() < 50 {
+        let mut entry_clauses = if !self.negated_clauses.is_empty() && self.negated_clauses.len() < SATURATED_CASE_LIMIT
+        {
             mago_algebra::saturate_shared_clauses(
                 original_block_context.clauses.iter().cloned().chain(self.negated_clauses.iter().cloned().map(Rc::new)),
                 &self.context.settings.algebra_thresholds(),
@@ -742,7 +753,7 @@ where
 
             entry_clauses.extend(case_clauses.iter().cloned().map(Rc::new));
 
-            if entry_clauses.len() < 50 {
+            if entry_clauses.len() < SATURATED_CASE_LIMIT {
                 mago_algebra::saturate_shared_clauses(entry_clauses, &self.context.settings.algebra_thresholds())
             } else {
                 entry_clauses
@@ -828,19 +839,19 @@ where
             self.has_fallthrough = false;
 
             let merge_direct_entry = |case_block_context: &mut BlockContext<'ctx>, codebase| {
-                for (var_id, original_type) in &original_block_context.locals {
-                    if let Some(current_type) = case_block_context.locals.get(var_id)
-                        && current_type != original_type
-                    {
-                        case_block_context.locals.insert(
-                            *var_id,
-                            Rc::new(combine_union_types(
+                for (var_id, current_type) in &mut case_block_context.locals {
+                    if let Some(original_type) = original_block_context.locals.get(var_id) {
+                        if current_type != original_type {
+                            *current_type = Rc::new(combine_union_types(
                                 current_type,
                                 original_type,
                                 codebase,
                                 CombinerOptions::default(),
-                            )),
-                        );
+                            ));
+                        }
+                    } else {
+                        Rc::make_mut(current_type).set_possibly_undefined(true, None);
+                        case_block_context.possibly_undefined_variable_ids.insert(*var_id);
                     }
                 }
             };
@@ -876,9 +887,8 @@ where
                     ])
                 };
                 case_block_context.flags.set_has_returned(false);
+                merge_direct_entry(&mut case_block_context, self.context.codebase);
             }
-
-            merge_direct_entry(&mut case_block_context, self.context.codebase);
 
             analyze_statements(switch_case.statements(), self.context, &mut case_block_context, self.artifacts)?;
         } else {
@@ -1245,6 +1255,26 @@ fn condition_assignments(original_context: &BlockContext<'_>, condition_context:
     }
 
     assigned_variables
+}
+
+/// Whether `switch` can enter a case: the subject loosely equals the condition, where `null` also equals `0`,
+/// `0.0`, `''`, `false` and `[]`.
+fn case_can_match(codebase: &CodebaseMetadata, subject: &TUnion, condition: &TUnion) -> bool {
+    let loosely_null = |union: &TUnion| {
+        union.types.iter().any(|atomic| match atomic {
+            TAtomic::Null => true,
+            TAtomic::Scalar(TScalar::Integer(integer)) => integer.contains(TInteger::Literal(0)),
+            TAtomic::Scalar(TScalar::Float(float)) => float.contains(TFloat::literal(0.0)),
+            TAtomic::Scalar(TScalar::Bool(boolean)) => boolean.value != Some(true),
+            TAtomic::Scalar(TScalar::String(string)) => !string.is_non_empty(),
+            TAtomic::Array(array) => !array.is_non_empty(),
+            _ => false,
+        })
+    };
+
+    can_expression_types_be_identical(codebase, subject, condition, false, true)
+        || (subject.is_null() && loosely_null(condition))
+        || (condition.is_null() && loosely_null(subject))
 }
 
 fn report_never_matching_switch_case<A>(

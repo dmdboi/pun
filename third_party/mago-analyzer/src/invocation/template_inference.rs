@@ -21,6 +21,7 @@ use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::key::ArrayKey;
 use mago_codex::ttype::atomic::array::keyed::KnownItems;
+use mago_codex::ttype::atomic::array::keyed::TKeyedArray;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::generic::TGenericParameter;
 use mago_codex::ttype::atomic::mixed::TMixed;
@@ -44,9 +45,12 @@ use mago_codex::ttype::get_explicit_never;
 use mago_codex::ttype::get_specialized_template_type;
 use mago_codex::ttype::template::GenericTemplate;
 use mago_codex::ttype::template::TemplateResult;
+use mago_codex::ttype::template::bounds::narrowest_of;
 use mago_codex::ttype::template::definition_type_replacer::DefinitionReplacementOptions;
 use mago_codex::ttype::template::definition_type_replacer::insert_bound_type;
+use mago_codex::ttype::template::definition_type_replacer::insert_upper_bound_type;
 use mago_codex::ttype::template::inferred_type_replacer;
+use mago_codex::ttype::template::variance::Variance;
 use mago_codex::ttype::union::TUnion;
 use mago_codex::ttype::wrap_atomic;
 use mago_reporting::Annotation;
@@ -61,12 +65,23 @@ pub struct InferenceOptions {
     pub infer_only_if_new: bool,
     pub argument_offset: Option<usize>,
     pub is_top_level: bool,
+    /// Contravariant inside an odd number of contravariant type arguments (`Sink<T>`): a template
+    /// met there gets an upper bound, since the argument's type there is a supertype of it.
+    pub polarity: Variance,
 }
 
 impl Default for InferenceOptions {
     fn default() -> Self {
-        Self { infer_only_if_new: false, argument_offset: None, is_top_level: true }
+        Self { infer_only_if_new: false, argument_offset: None, is_top_level: true, polarity: Variance::Covariant }
     }
+}
+
+/// An upper bound for a template, cut to the template's own bound: a `Sink<mixed>` given for a
+/// `Sink<T>` with `T of object` says `T` is at most `object`. `None` when they share nothing.
+fn upper_bound_within_constraint(codebase: &CodebaseMetadata, upper: TUnion, constraint: &TUnion) -> Option<TUnion> {
+    let narrowed = narrowest_of(upper, constraint, codebase);
+
+    (!narrowed.is_never()).then_some(narrowed)
 }
 
 #[derive(Debug)]
@@ -177,6 +192,27 @@ fn infer_templates_from_input_and_container_types<A>(
         return;
     }
 
+    // The callable part of an intersection (`Countable&callable(): T`) binds its templates too.
+    for container_atomic in container_type.types.iter() {
+        if let TAtomic::Object(TObject::Named(named)) = container_atomic
+            && let Some(intersections) = &named.intersection_types
+        {
+            for intersection in intersections.iter().filter(|atomic| matches!(atomic, TAtomic::Callable(_))) {
+                let callable = wrap_atomic(intersection.clone());
+                if callable.has_template_types() {
+                    infer_templates_from_input_and_container_types(
+                        context,
+                        &callable,
+                        input_type,
+                        template_result,
+                        options,
+                        violations,
+                    );
+                }
+            }
+        }
+    }
+
     let (generic_container_parts, _) =
         container_type.types.iter().partition::<Vec<_>, _>(|t| match t {
             TAtomic::GenericParameter(_)
@@ -217,6 +253,34 @@ fn infer_templates_from_input_and_container_types<A>(
         .iter()
         .filter(|t| !TUnion::from_atomic((*t).clone()).has_template_types())
         .collect();
+    let splits_iterable = input_type.types.iter().any(|atomic| matches!(atomic, TAtomic::Iterable(_)))
+        && !generic_container_parts
+            .iter()
+            .any(|atomic| matches!(atomic, TAtomic::Iterable(_) | TAtomic::GenericParameter(_)));
+    let input_type = if splits_iterable {
+        Cow::Owned(TUnion::from_vec(
+            input_type
+                .types
+                .iter()
+                .flat_map(|atomic| match atomic {
+                    TAtomic::Iterable(iterable) if iterable.intersection_types.is_none() => vec![
+                        TAtomic::Array(TArray::Keyed(TKeyedArray::new_with_parameters(
+                            Arc::clone(&iterable.key_type),
+                            Arc::clone(&iterable.value_type),
+                        ))),
+                        TAtomic::Object(TObject::Named(TNamedObject::new_with_type_parameters(
+                            word("Traversable"),
+                            Some(vec![(*iterable.key_type).clone(), (*iterable.value_type).clone()]),
+                        ))),
+                    ],
+                    atomic => vec![atomic.clone()],
+                })
+                .collect(),
+        ))
+    } else {
+        input_type
+    };
+
     let residual_input_types = input_type
         .types
         .iter()
@@ -802,6 +866,28 @@ fn infer_templates_from_input_and_container_types<A>(
                                 &mut Vec::new(),
                             );
                         }
+
+                        if !container_parameters.last().is_some_and(|parameter| parameter.is_variadic())
+                            && let Some(input_metadata) = input_signature
+                                .get_source()
+                                .and_then(|source| context.codebase.get_function_like(&source))
+                        {
+                            for (input_parameter, parameter_metadata) in
+                                input_parameters.iter().zip(&input_metadata.parameters).skip(container_count)
+                            {
+                                if let Some(input_parameter_type) = input_parameter.get_type_signature()
+                                    && input_parameter_type.has_template_types()
+                                    && let Some(default_type) = parameter_metadata.default_type.as_ref()
+                                {
+                                    infer_parameter_templates_from_default(
+                                        context,
+                                        input_parameter_type,
+                                        &default_type.type_union,
+                                        &mut own_bounds,
+                                    );
+                                }
+                            }
+                        }
                     }
 
                     let input_return = if own_bounds.lower_bounds.is_empty() {
@@ -872,6 +958,17 @@ fn infer_templates_from_input_and_container_types<A>(
                         };
 
                         for (index, parameter_template_union) in container_params.iter().enumerate() {
+                            let slot_variance = container_obj
+                                .get_variance(index)
+                                .filter(|variance| !variance.is_invariant())
+                                .or_else(|| container_meta.template_variance.get(index).copied())
+                                .unwrap_or(Variance::Invariant);
+                            let slot_polarity = if matches!(slot_variance, Variance::Contravariant) {
+                                options.polarity.flip()
+                            } else {
+                                options.polarity
+                            };
+
                             let generic_parameters =
                                 parameter_template_union.types.iter().filter_map(|atomic| match atomic {
                                     TAtomic::GenericParameter(generic_parameter) => Some(generic_parameter),
@@ -885,6 +982,62 @@ fn infer_templates_from_input_and_container_types<A>(
                                 let Some((template_name, _)) = container_meta.template_types.get_index(index) else {
                                     continue;
                                 };
+
+                                if matches!(slot_polarity, Variance::Contravariant) {
+                                    let Some(upper_bound) = get_specialized_template_type(
+                                        context.codebase,
+                                        *template_name,
+                                        container_meta.name,
+                                        input_meta,
+                                        input_obj.get_type_parameters(),
+                                    ) else {
+                                        continue;
+                                    };
+
+                                    if is_bound_by_receiver(
+                                        template_result,
+                                        generic_parameter.parameter_name,
+                                        &generic_parameter.defining_entity,
+                                    ) || is_calling_scope_template(
+                                        context,
+                                        template_result,
+                                        generic_parameter.parameter_name,
+                                        &generic_parameter.defining_entity,
+                                    ) {
+                                        continue;
+                                    }
+
+                                    let constraint = expand_template_constraint(
+                                        context.codebase,
+                                        &generic_parameter.constraint,
+                                        resolve_self_class(&generic_parameter.defining_entity),
+                                    );
+
+                                    let Some(upper_bound) = upper_bound_within_constraint(
+                                        context.codebase,
+                                        upper_bound.clone(),
+                                        &constraint,
+                                    ) else {
+                                        violations.push(TemplateInferenceViolation {
+                                            template_name: *template_name,
+                                            inferred_bound: upper_bound,
+                                            constraint: constraint.into_owned(),
+                                        });
+
+                                        continue;
+                                    };
+
+                                    insert_upper_bound_type(
+                                        template_result,
+                                        generic_parameter.parameter_name,
+                                        &generic_parameter.defining_entity,
+                                        upper_bound,
+                                        usize::from(!top_level || generic_container_parts_len > 1),
+                                        options.argument_offset,
+                                    );
+
+                                    continue;
+                                }
 
                                 if let Some(inferred_bound) = get_specialized_template_type(
                                     context.codebase,
@@ -928,7 +1081,9 @@ fn infer_templates_from_input_and_container_types<A>(
                                         continue;
                                     }
 
-                                    let appearance_depth = usize::from(!top_level || generic_container_parts_len > 1);
+                                    let appearance_depth = usize::from(
+                                        !top_level || generic_container_parts_len > 1 || !slot_variance.is_invariant(),
+                                    );
                                     insert_bound_type(
                                         template_result,
                                         generic_parameter.parameter_name,
@@ -958,7 +1113,7 @@ fn infer_templates_from_input_and_container_types<A>(
                                 parameter_template_union,
                                 input_param_at_index,
                                 template_result,
-                                options,
+                                InferenceOptions { polarity: slot_polarity, ..options },
                                 violations,
                             );
                         }
@@ -999,7 +1154,6 @@ fn infer_templates_from_input_and_container_types<A>(
             TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::Generic {
                 parameter_name,
                 defining_entity,
-                constraint: class_string_constraint,
                 ..
             })) => {
                 let should_add_bound = !options.infer_only_if_new
@@ -1019,7 +1173,25 @@ fn infer_templates_from_input_and_container_types<A>(
                 let has_generic_parameter =
                     lower_bound_type.types.iter().any(|t| matches!(t, TAtomic::GenericParameter(_)));
 
-                let constraint_union = wrap_atomic(class_string_constraint.as_ref().clone());
+                // `class-string<T>` with `T of I|B` is one arm per bound member: the argument
+                // may spread over all of them (`class-string<A>|class-string<B>`).
+                let constraint_union = TUnion::from_vec(
+                    container_type
+                        .types
+                        .iter()
+                        .filter_map(|atomic| match atomic {
+                            TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::Generic {
+                                parameter_name: name,
+                                defining_entity: entity,
+                                constraint,
+                                ..
+                            })) if name == parameter_name && entity == defining_entity => {
+                                Some(constraint.as_ref().clone())
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                );
                 if !has_generic_parameter
                     && !union_comparator::is_contained_by(
                         context.codebase,
@@ -1158,6 +1330,43 @@ fn infer_templates_from_input_and_container_types<A>(
         };
 
         let template_parameter_name = &container_generic.parameter_name;
+
+        if matches!(options.polarity, Variance::Contravariant) {
+            if is_bound_by_receiver(template_result, *template_parameter_name, &container_generic.defining_entity)
+                || is_calling_scope_template(
+                    context,
+                    template_result,
+                    *template_parameter_name,
+                    &container_generic.defining_entity,
+                )
+            {
+                continue;
+            }
+
+            let constraint = expand_template_constraint(
+                context.codebase,
+                &container_generic.constraint,
+                resolve_self_class(&container_generic.defining_entity),
+            );
+
+            match upper_bound_within_constraint(context.codebase, residual_input_type.clone(), &constraint) {
+                Some(upper_bound) => insert_upper_bound_type(
+                    template_result,
+                    *template_parameter_name,
+                    &container_generic.defining_entity,
+                    upper_bound,
+                    1,
+                    options.argument_offset,
+                ),
+                None => violations.push(TemplateInferenceViolation {
+                    template_name: *template_parameter_name,
+                    inferred_bound: residual_input_type.clone(),
+                    constraint: constraint.into_owned(),
+                }),
+            }
+
+            continue;
+        }
 
         let should_add_bound =
             !is_bound_by_receiver(template_result, *template_parameter_name, &container_generic.defining_entity)

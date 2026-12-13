@@ -62,17 +62,16 @@ where
                 TokenKind::Ampersand
                     if !is_inner_nullable
                         && min_precedence <= TypePrecedence::Intersection
-                        && !self
-                            .stream
-                            .lookahead(1)
-                            .is_some_and(|t| matches!(
+                        && !self.stream.lookahead(1).is_some_and(|t| {
+                            matches!(
                                 t.kind,
                                 TokenKind::Variable
                                     | TokenKind::Ellipsis
-                                    | TokenKind::Equals
-                                    | TokenKind::Comma
                                     | TokenKind::RightParenthesis
-                            )) =>
+                                    | TokenKind::Comma
+                                    | TokenKind::Equals
+                            )
+                        }) =>
                 {
                     let left = self.alloc(inner);
                     let ampersand = self.stream.consume_span()?;

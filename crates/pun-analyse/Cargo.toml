@@ -54,7 +54,7 @@ bincode = { version = "2.0.1", features = ["serde"] }
 [dev-dependencies]
 mago-prelude.workspace = true
 mago-reporting.workspace = true
-mago-extension = "=1.65.1"
+mago-extension = "=1.66.2"
 
 # The root `[workspace.lints]` plus the allows for code that ports upstream PHP function by function. Cargo
 # cannot extend an inherited table, so this repeats the workspace lints: a change there goes here too.

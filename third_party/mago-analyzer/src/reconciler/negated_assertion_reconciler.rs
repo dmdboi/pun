@@ -19,6 +19,7 @@ use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::bool::TBool;
 use mago_codex::ttype::TType;
+use mago_codex::ttype::atomic::scalar::float::TFloat;
 use mago_codex::ttype::combiner;
 use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::comparator::ComparisonResult;
@@ -173,6 +174,16 @@ fn subtract_complex_type<A>(
             && assertion_object.is_static
             && !existing_object.is_static
             && !context.codebase.is_enum_or_final_class(assertion_object.name.as_bytes())
+        {
+            *can_be_disjunct = true;
+            acceptable_types.push(existing_atomic);
+            continue;
+        }
+
+        if let (TAtomic::Scalar(TScalar::String(existing_string)), TAtomic::Scalar(TScalar::String(assertion_string))) =
+            (&existing_atomic, assertion_type)
+            && assertion_string.is_callable
+            && existing_string.get_known_literal_value().is_some()
         {
             *can_be_disjunct = true;
             acceptable_types.push(existing_atomic);
@@ -535,9 +546,20 @@ where
                     (Some(existing_value), Some(assertion_value)) if existing_value == assertion_value => {
                         did_remove_type = true;
                     }
-                    (None, Some(_)) => {
+                    (None, Some(assertion_value)) => {
                         did_remove_type = true;
-                        acceptable_types.push(existing_atomic_type);
+                        if let TAtomic::Scalar(TScalar::Float(existing_float)) = &existing_atomic_type
+                            && assertion_value.is_infinite()
+                        {
+                            acceptable_types.extend(
+                                existing_float
+                                    .without(TFloat::literal(assertion_value))
+                                    .into_iter()
+                                    .map(|float| TAtomic::Scalar(TScalar::Float(float))),
+                            );
+                        } else {
+                            acceptable_types.push(existing_atomic_type);
+                        }
                     }
                     _ => {
                         acceptable_types.push(existing_atomic_type);

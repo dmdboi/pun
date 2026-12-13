@@ -53,6 +53,7 @@ use crate::scanner::Context;
 use crate::scanner::TemplateConstraintList;
 use crate::scanner::attribute::get_attribute_flags;
 use crate::scanner::attribute::scan_attribute_lists;
+use crate::scanner::bound_names_itself;
 use crate::scanner::class_like_constant::scan_class_like_constants;
 use crate::scanner::docblock::apply_class_like_metadata_flag;
 use crate::scanner::docblock::parse_docblock;
@@ -485,7 +486,11 @@ where
                 };
 
                 let template_name = word(template.name.value);
-                let placeholder = type_context.get_template_definitions_mut().remove(&template_name);
+                let placeholder = if bound_names_itself(template) {
+                    type_context.get_template_definitions_mut().remove(&template_name)
+                } else {
+                    type_context.get_template_definitions_mut().get(&template_name).cloned()
+                };
                 let bound = match &template.bound {
                     Some(bound) if resolve_bounds => {
                         builder::get_union_from_type(bound.r#type, scope, &type_context, Some(original_name)).ok()
@@ -514,7 +519,9 @@ where
             };
 
             let template_name = word(template.name.value);
-            type_context.get_template_definitions_mut().remove(&template_name);
+            if bound_names_itself(template) {
+                type_context.get_template_definitions_mut().remove(&template_name);
+            }
             let template_as_type = if let Some(bound) = &template.bound {
                 match builder::get_union_from_type(bound.r#type, scope, &type_context, Some(original_name)) {
                     Ok(tunion) => tunion,
@@ -1071,6 +1078,29 @@ where
             function_like_metadata.flags.set(MetadataFlags::STATIC, method_tag.is_static());
             function_like_metadata.flags.set(MetadataFlags::MAGIC_METHOD, true);
 
+            let method_type_context = method_tag.templates.map(|templates| {
+                let mut method_type_context = type_context.clone();
+                for entry in templates.entries.iter() {
+                    let template_name = word(entry.template.name.value);
+                    let bound = entry
+                        .template
+                        .bound
+                        .as_ref()
+                        .and_then(|bound| {
+                            builder::get_union_from_type(bound.r#type, scope, &method_type_context, Some(original_name))
+                                .ok()
+                        })
+                        .unwrap_or_else(get_mixed);
+                    let definition = GenericTemplate::new(GenericParent::FunctionLike(method_id), bound);
+
+                    function_like_metadata.add_template_type(template_name, definition.clone());
+                    method_type_context = method_type_context.with_template_definition(template_name, vec![definition]);
+                }
+
+                method_type_context
+            });
+            let method_type_context = method_type_context.as_ref().unwrap_or(&type_context);
+
             for argument in method_tag.parameters.entries.iter() {
                 let mut function_parameter_metadata = FunctionLikeParameterMetadata::new(
                     VariableIdentifier(word(argument.parameter.value)),
@@ -1081,7 +1111,8 @@ where
 
                 if let Some(parameter_type) = argument.r#type {
                     let mut type_metadata =
-                        get_type_metadata_from_type(parameter_type, Some(original_name), &type_context, scope).ok();
+                        get_type_metadata_from_type(parameter_type, Some(original_name), method_type_context, scope)
+                            .ok();
 
                     // As for a real parameter, a `null` default makes the type nullable.
                     if let Some(type_metadata) = type_metadata.as_mut()
@@ -1117,7 +1148,7 @@ where
             }
 
             function_like_metadata.return_type_metadata = method_tag.return_type.and_then(|return_type| {
-                get_type_metadata_from_type(return_type, Some(original_name), &type_context, scope).ok()
+                get_type_metadata_from_type(return_type, Some(original_name), method_type_context, scope).ok()
             });
 
             codebase.function_likes.insert(method_id, Box::new(function_like_metadata));
@@ -1223,6 +1254,7 @@ where
             &type_context,
             context,
             scope,
+            Some(&codebase.constants),
         ) {
             // BetterReflection selects the last declaration, including its source span and declared types.
             class_like_metadata.constants.insert(constant_metadata.name, constant_metadata);
@@ -1234,7 +1266,8 @@ where
             continue;
         };
 
-        let case_metadata = scan_enum_case(name, enum_case, context, scope, &class_like_metadata.constants);
+        let case_metadata =
+            scan_enum_case(name, enum_case, context, scope, Some(&codebase.constants), &class_like_metadata.constants);
         if class_like_metadata.constants.contains_key(&case_metadata.name) {
             continue;
         }

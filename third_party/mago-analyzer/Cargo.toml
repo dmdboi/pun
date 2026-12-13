@@ -11,7 +11,7 @@
 edition = "2024"
 rust-version = "1.100.0"
 name = "mago-analyzer"
-version = "1.65.1"
+version = "1.66.2"
 authors = ["Seifeddine Gmati <azjezz@carthage.software>"]
 build = false
 autolib = false
@@ -50,54 +50,54 @@ version = "0.15.0"
 version = "1.0"
 
 [dependencies.mago-algebra]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-allocator]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-bytes]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-codex]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-collector]
-version = "=1.65.1"
+version = "=1.66.2"
 features = ["php"]
 default-features = false
 
 [dependencies.mago-database]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-extension]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-names]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-php-version]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-phpdoc-syntax]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-reporting]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-span]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-syntax]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-syntax-core]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-text-edit]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.mago-word]
-version = "=1.65.1"
+version = "=1.66.2"
 
 [dependencies.memchr]
 version = "2.7.4"

@@ -1,22 +1,156 @@
-# Mago analyzer 1.65.1: maintained patches
+# Mago analyzer 1.66.2: maintained patches
 
 ## Source
 
 This directory contains the library source and normalized manifest from the published
-`mago-analyzer` 1.65.1 package. The package's `.cargo_vcs_info.json` identifies upstream
-revision `899c01112212046842f3e83dc4503d1f1c068215`, directory `crates/analyzer`:
+`mago-analyzer` 1.66.2 package. The package's `.cargo_vcs_info.json` identifies upstream
+revision `08eaa50e7d0eb3432b49423aaf21840e40ee84db`, directory `crates/analyzer`:
 
-<https://github.com/carthage-software/mago/tree/899c01112212046842f3e83dc4503d1f1c068215/crates/analyzer>
+<https://github.com/carthage-software/mago/tree/08eaa50e7d0eb3432b49423aaf21840e40ee84db/crates/analyzer>
 
 The crates.io package checksum is
-`ca2def3092caea5351418e376f3604af24402ff3982574a25fe9d075079810ba`.
+`45bb26feb90ba9f6b33df6f7e697f1039ceab6fefc83d4ada7041961ebc72f04`.
 `LICENSE-MIT` and `LICENSE-APACHE` come from the same upstream revision.
 
 The copy excludes registry bookkeeping, the package lockfile, upstream test fixtures,
 and benchmarks. The manifest removes those test targets and their development dependencies,
 except `indoc`, which the inline loop-convergence tests need.
-Every sibling `mago-*` dependency remains pinned to `=1.65.1`.
+Every sibling `mago-*` dependency remains pinned to `=1.66.2`.
 The root manifest patches `mago-analyzer` and `mago-codex`, excluding both directories from Pun's workspace members.
+
+## Superseded by upstream 1.66.x
+
+- Upstream eb22581 (`finally` on `break` and `continue`, through `record_jump()` and `FinallyJump`) is not merged,
+  because "Actual finally entries and abrupt-exit transfer" already applies a `finally` block to every abrupt exit.
+  `statement/loop/break.rs` and `continue.rs` keep Pun's versions; `record_jump()`, `has_relational_comparison()` and
+  the `body_end_is_reached` plumbing in `context/scope/finally_scope.rs` and `statement/loop/mod.rs` are removed.
+  A `$y = 1; try { break; } finally { $y = 2; }` loop dumps `2` after the loop, as PHPStan 2.3.5 does.
+
+## Mago 1.66.x changes rejected for PHPStan parity
+
+- `invocation/arguments.rs`, `invocation/analyzer.rs`: closures inside a ternary, `match`, `??` (b32b04b) or an array
+  literal (f77ea76) do not take their parameter types from the callable parameter. PHPStan types only a closure that
+  is the argument itself: `$f = fn ($a, $b) => [$a, $b]` passed through `$c ? fn… : fn…` dumps `array{mixed, mixed}`.
+  `for_each_closure_in_branches()`, `holds_closure()` and `register_element_closure_hints()` are removed.
+- `invocation/post_process.rs` (266be3f): upstream's exceptions to `keeps_superglobals` (`session_*()`, `extract()`
+  and built-ins taking a callable) are not taken; see "Merge adaptations".
+- `invocation/post_process.rs` (a9d7050): only the closure half is taken ("Merge adaptations"). An array callback
+  that runs a method of the current class (`array_map([$this, 'reset'], $a)`) does not forget `$this`'s property
+  narrowings: PHPStan 2.3.5 keeps `$this->p` as `int` after it, while a closure argument that writes the property
+  makes it `int|null`. `get_immediate_callbacks()` is not ported.
+- `formula.rs`: `xor` narrowing (5683e2f). PHPStan does not narrow either operand of `xor`:
+  `if ($a !== null xor $b !== null)` dumps `int|null` and `string|null`, and `is_int($x) xor $c` keeps `int|string`.
+- `expression/binary/null_coalesce.rs`: the shortcut that analyses only the right side when the left is a variable
+  never defined in the function. PHPStan still treats the right side as conditional: after
+  `$absent ?? ($alsoRequired = 1)` it reports `Variable $alsoRequired might not be defined.`
+  (`tests/coalesce_scope.rs`, `tests/coalesce_inputs.rs`). The file is Pun's 1.65.1 version, so upstream's
+  `is_isset_from_loop_mixed()` keep of the left type is not taken there either.
+- `utils/expression/array.rs` (b16f298): a float index becomes an int for arrays only (PHPStan: `$a[1.5]` on
+  `array{1: 'a', 2: 'b'}` is `'a'`). A string offset reads the float as written, since PHPStan's string offsets take
+  no float: `$s[1.5]` is `*ERROR*` (`tests/failed_string_offsets.rs`).
+- `assertion.rs` `get_comparison_literal_operand()`, `get_float_bound()` (c4ce013): the `loop_condition` flag of
+  `AssertionContext`, which drops a typed operand's bound in a loop condition unless `strict-arithmetic` is on.
+  PHPStan narrows with the operand's type there: `for ($i = 0; $i < $n; $i++)` with `$n = 3` gives `int<0, 2>`,
+  `int<1, 5> $n` gives `int<0, 4>`, and `$f = 2.5` gives `int<0, 2>` (`tests/failed_string_offsets.rs`). Upstream's
+  int-union and float-literal bounds outside that flag stay: `$i < 2.5` is `int<min, 2>` and `$i < (3 or 7)` is
+  `int<min, 6>`, as PHPStan.
+- `resolver/property.rs`: upstream's `encountered_mixed` on a property of an unknown class. Pun returns the property
+  as `ErrorType` there, and the flag made the read `mixed`; PHPStan dumps `*ERROR*`
+  (`tests/unknown_class_property.rs`).
+- `expression/closure.rs` (e4df80b): a `use (&$x)` capture the body only reads still registers as a reference to the
+  outer scope, and `may_write_variable()` is not ported. Skipping it reset the native scope after the closure to the
+  declared type: PHPStan keeps `'left'|'right'` in both the full and the native scope (`tests/capture_feedback.rs`),
+  as Pun's existing capture feedback already did.
+- `expression/construct/isset.rs` (74d7549): each `isset()` argument is analysed in the scope before the `isset()`,
+  not one where the earlier arguments are set. Pun's `isset.variable` rule reads the stored argument types, and
+  PHPStan's `IssetRule` checks every argument against the scope before the call: `isset($value, $value)` with
+  `?int $value` reports nothing (`tests/incoming_isset.rs`). Upstream's redundant-argument report (97c6a57) and quiet
+  variable-variable names stay.
+- `reconciler/negated_assertion_reconciler.rs` (4664728): the split of a non-closure callable into a callable string
+  and a callable object when an array assertion fails. PHPStan keeps `callable(): mixed` after `!is_array($callback)`
+  and after `!is_string($callback)` (`tests/callable_branches.rs`). The upstream literal-string arm above it stays.
+- `expression/assignment/array_assignment.rs`: upstream's combining of the written union in
+  `update_type_with_key_values()` and its fractional-float key report. PHPStan writes each shape on its own:
+  `$a[2] = …` on `array{}|array{bool, false}` is `array{2: bool}|array{bool, false, bool}`, not
+  `array{0?: bool, 1?: false, 2: bool}` (`EmptyRuleTest::testRule`).
+- `assertion.rs` `scrape_string_function_result_assertions()`: only the `trim()`, `ltrim()` and `rtrim()` half is
+  taken (PHPStan: `trim($s) !== ''` makes `$s` `non-empty-string`). Case functions compared with `''` narrow nothing:
+  PHPStan keeps `string` after `strtolower($s) === ''` and `ucfirst($s) !== ''`
+  (`coverage/string-function-literal-narrowing`).
+- `expression/variable.rs`: `get_mixed_maybe_from_loop()`.
+- `expression/array_access.rs`: Pun's hunks stay; upstream's `is_delayed_fetch` evaluation order,
+  `isset_on_unlisted_offset` and the fractional-float array-key report are dropped.
+- `statement/static.rs`: Pun's `staticVariablesFromUsages` typing stays over upstream's `null` start (0a39040).
+- `assertion.rs`: Pun's isset-chain key narrowing stays; Pun still specifies both operands on identity (upstream's
+  `IsEqual` for the other operand stays out, as in 1.65.0); the `psl\` assertions stay deleted.
+- `invocation/template_inference.rs`: Pun's `open_shapes` and `never_kind` stay; upstream's `ignore_null` is dropped.
+- `invocation/return_type_fetcher.rs`: upstream's `@this-out` narrowing of a returned `$this` (55a7044) is not ported.
+- `invocation/return_type_fetcher.rs`, `expression/partial_application/mod.rs`: a template bound to `void` reading as
+  `null` (`read_void_template_as_null()`, f6f647c). PHPStan keeps the `void`: it reports `Result of method
+  Generator<int,int,mixed,void>::getReturn() (void) is used.` and `Result of function call_user_func (void) is used.`
+  (`dumpType()` prints `null` for every void call, so it does not tell them apart).
+- `expression/assignment/array_assignment.rs`: Pun's `extended_shapes` stays; upstream's open keyed-array append
+  branch (161f0e7) is dropped.
+- `statement/if.rs`: Pun's `else` and native-state handling stay.
+- `statement/loop/mod.rs`: Pun's assignment map and post-expressions stay; upstream's `contains_loop` depth reduction
+  is dropped.
+
+## Mago 1.66.x merge adaptations
+
+- `common/global.rs`: upstream's `$_FILES` shape, with Pun's `callable` field and `sorted()` keys.
+- `expression/array.rs`: Pun's finite builder, plus upstream's `known_int_offset`, the string-key cast overwrite and
+  `merge_spread_members()`.
+- `expression/closure.rs`, `expression/arrow_function.rs`: upstream's `closure_signature_hints` are consulted first,
+  then Pun's callback and template-argument logic; upstream's mutated-object capture and `offsets_are_captured` are
+  added.
+- `invocation/post_process.rs` (a9d7050): `forget_closure_captured_properties()` and `uses_property_as_offset()`
+  (`utils/expression/mod.rs`). A closure that writes `$this->p`, passed to a call or called, makes `$this->p`
+  `int|null`, as PHPStan.
+- `invocation/post_process.rs` (266be3f): `keeps_superglobals` in `clear_object_property_narrowings()` keeps
+  superglobal narrowings after any built-in function call, as `FuncCallScopeEffectsHelper` invalidates volatile
+  expressions only after a non-built-in callee. PHPStan 2.3.5 keeps `$_GET['a']` as `string` after
+  `file_put_contents()`, `header()`, `session_start()`, `extract()`, `usort()` and `array_map('g', $a)` with an
+  impure `g()`, and forgets it after a user function, a method or static call, or a called closure, as Pun did.
+- `invocation/post_process.rs`: upstream's `remaining_after_shift_or_pop()` (9b6c1cf, 1f8c35e), outside loops only;
+  PHPStan dumps `array{'a', true}` and `array{1, 'a'}`. In a loop the shrinking list never converged and reported
+  `count($data) > 0` as always true and `!empty($ads)` as always set, where PHPStan generalizes the list
+  (`bug-6013`, `bug-8030`, `bug-12658` in `tests/levels.rs`).
+- `statement/loop/mod.rs` (218b3f7): the do-while condition is analysed after the body, as upstream, but also after a
+  body that always leaves, as PHPStan's `DoWhile` handling does: `do { throw …; } while (false);` reports
+  `doWhile.alwaysFalse` (`DoWhileLoopConstantConditionRuleTest`, `HelperFinally`).
+- `expression/assignment/mod.rs`: `self_assigned_facts`, `remove_descendants` for compound property writes, and
+  `holds_object`.
+- `expression/binary/arithmetic.rs`: Pun's mixed+mixed and in-loop numeric results, plus upstream's isset-from-loop,
+  `float_result` and overflow; `integer_power_range()` is removed.
+- `expression/binary/comparison.rs`, `expression/class_name.rs`, `utils/expression/array.rs`, `statement/switch.rs`,
+  `statement/loop/foreach.rs`, `statement/if.rs` (`pending_readonly_writes`): both sides.
+- `expression/unary.rs`: upstream's `report_string_offset_write()` runs in Pun's `increment_operand()` and
+  `decrement_operand()`.
+- `expression/composite_string.rs`: upstream's backtick handling, with Pun's comment.
+- `invocation/analyzer.rs`: upstream's `array_filter()` mode filter.
+- `invocation/resolver.rs`: upstream's NAN containment check runs earlier, behind Pun's unknown-class guard.
+- `reconciler/*`: Pun's guards, plus upstream's generic keep, `has_type_check`, `refresh_offsets_of_narrowed_keys`
+  and float narrowing.
+- `expression/call/static_method_call.rs`: upstream's mixin host and carrier; the recursive call passes `mixin_object`.
+- `statement/function_like/mod.rs`: `expand_type_union()` takes `function_is_final: bool`, from `is_final_method()`.
+- `assertion.rs`: upstream's `is_finite`, single-variable `@assert-if-false`, loose array equality skip (6bd9582),
+  template bound for `==` (0b214df) and `is_int_range_bound`.
+- Pun's `callback_invocations()` and `get_function_parameter_type()` take `settings` for MANA 2.4's
+  `ProviderContext`.
+- `context/scope/if_scope.rs`: the duplicate field from both sides is removed.
+- Outside the vendored crate: `pun-lint`'s `property_type.rs` matches upstream's new `TFloat` variants, and
+  `pun-analyse`'s `convert.rs` and `pun-lint`'s `compare/mapper.rs` map `INF`, `-INF` and `NAN` to a constant float
+  (`dumpType(INF)` is `INF`, as PHPStan). `ExternalAnalyzer::initialize()` takes `strict_arithmetic = false`.
+- Outside the vendored crate: mago-prelude 1.66 documents `dns_get_record()` as `list<array<string, mixed>>|false`.
+  `pun-analyse`'s `codebase.rs` gives a built-in with a native `array` or `array|false` PHPStan's arrays; a docblock of
+  only arrays and `false` without templates no longer hides the native type from it, so `dns_get_record()` is
+  `list<array>|false`, as PHPStan (`coverage/elvis-list-returns`).
+- Outside the vendored crate: mago-prelude 1.66 rewrote `array_slice()`'s conditional return. `pun-analyse`'s
+  `return_types.rs` used to fall back to it for a shape with optional items; it now takes its own general slice,
+  which gives what the 1.65 stub gave (`array_slice(array_slice($items, 0, 1), 0, 0)` on `array{0?: 'optional'}` is
+  `array{}`, as PHPStan; `tests/array_slice.rs`). Its float literals read `INF` and `NAN` through
+  `get_literal_value()` (`range.rs`, `dead_code/function_discard.rs`), and the analyzer's `%` and bitwise folding
+  (`modulo_integer()`, `to_int`) do too: `\INF % 2` is `0`, as PHPStan (`tests/duplicate_array_keys.rs`).
 
 ## Superseded by upstream 1.65.0
 

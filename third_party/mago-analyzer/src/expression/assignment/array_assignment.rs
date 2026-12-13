@@ -397,7 +397,7 @@ fn normalize_key_type(key_type: &Rc<TUnion>) -> Rc<TUnion> {
                     types.extend([TAtomic::Scalar(TScalar::literal_int(0)), TAtomic::Scalar(TScalar::literal_int(1))]);
                 }
             },
-            TAtomic::Scalar(TScalar::Float(_)) => types.push(TAtomic::Scalar(TScalar::int())),
+            TAtomic::Scalar(TScalar::Float(float)) => types.push(TAtomic::Scalar(TScalar::Integer(float.to_int()))),
             TAtomic::Scalar(TScalar::Generic | TScalar::Numeric) => types.push(TAtomic::Scalar(TScalar::ArrayKey)),
             TAtomic::Object(_) | TAtomic::Array(_) => {}
             _ => types.push(atomic.clone()),
@@ -562,7 +562,16 @@ where
 
                 match array {
                     TArray::List(list) => match array_key {
-                        ArrayKey::Integer(key_value) if key_value >= 0 => {
+                        ArrayKey::Integer(key_value)
+                            if key_value >= 0
+                                && (!list.element_type.is_never()
+                                    || key_value as usize
+                                        <= list
+                                            .known_elements
+                                            .as_deref()
+                                            .and_then(|elements| elements.keys().next_back())
+                                            .map_or(0, |last| last + 1)) =>
+                        {
                             *has_matching_item = true;
 
                             if let Some(known_elements) = list.known_elements.as_mut().map(Arc::make_mut) {
@@ -696,6 +705,17 @@ where
                                 .into()
                         });
 
+                        let value_type = if list.element_type.is_never() {
+                            value_type.clone()
+                        } else {
+                            add_union_type(
+                                value_type.clone(),
+                                &list.element_type,
+                                context.codebase,
+                                CombinerOptions::default(),
+                            )
+                        };
+
                         collection_types.push(TAtomic::Array(TArray::Keyed(TKeyedArray {
                             callable: list.callable.clone(),
                             parameters: Some((
@@ -705,18 +725,43 @@ where
                                     context.codebase,
                                     CombinerOptions::default(),
                                 )),
-                                Arc::new(value_type.clone()),
+                                Arc::new(value_type),
                             )),
                             known_items,
                             non_empty: true,
                             known_non_list: true,
                         })));
+                        extended_shapes.push(original_type.clone());
                     }
                     TArray::List(list) => {
+                        let known_elements = list.known_elements.as_deref().map(|elements| {
+                            let mut elements = elements.clone();
+                            for (index, (_, entry)) in &mut elements {
+                                let index_type =
+                                    TUnion::from_atomic(TAtomic::Scalar(TScalar::literal_int(*index as i64)));
+                                if union_comparator::can_expression_types_be_identical(
+                                    context.codebase,
+                                    &index_type,
+                                    &key_type,
+                                    false,
+                                    false,
+                                ) {
+                                    *entry = combine_union_types(
+                                        entry,
+                                        value_type,
+                                        context.codebase,
+                                        CombinerOptions::default(),
+                                    );
+                                }
+                            }
+
+                            Arc::new(elements)
+                        });
+
                         collection_types.push(TAtomic::Array(TArray::List(TList {
                             callable: list.callable.clone(),
                             element_type: Arc::new(value_type.clone()),
-                            known_elements: list.known_elements.clone(),
+                            known_elements,
                             known_count: None,
                             non_empty: true,
                         })));
@@ -936,9 +981,9 @@ where
     let variable_id = word(variable.name);
     match block_context.locals.get(&variable_id) {
         None if !block_context.variables_possibly_in_scope.contains(&variable_id) => Some(get_empty_keyed_array()),
-        Some(existing_type) if existing_type.possibly_undefined() => {
+        Some(existing_type) if existing_type.possibly_undefined() || existing_type.possibly_undefined_from_try() => {
             let mut defined_type = (**existing_type).clone();
-            defined_type.set_possibly_undefined(false, None);
+            defined_type.set_possibly_undefined(false, Some(false));
 
             Some(combine_union_types(
                 &defined_type,

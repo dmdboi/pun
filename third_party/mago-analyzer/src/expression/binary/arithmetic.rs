@@ -3,6 +3,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::expression::access::property_access::is_isset_from_loop_mixed;
+use crate::expression::binary::concat::php_float_string;
 use mago_bytes::BytesDisplay;
 use mago_codex::assertion::Assertion;
 use mago_codex::metadata::CodebaseMetadata;
@@ -18,12 +20,15 @@ use mago_codex::ttype::atomic::array::list::TList;
 use mago_codex::ttype::atomic::mixed::TMixed;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::float::TFloat;
+use mago_codex::ttype::atomic::scalar::float::php_float_to_int;
 use mago_codex::ttype::atomic::scalar::int::TInteger;
+use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combiner;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator;
 use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::get_mixed_keyed_array;
+use mago_codex::ttype::get_mixed_maybe_from_loop;
 use mago_codex::ttype::get_never;
 use mago_codex::ttype::get_non_negative_int;
 use mago_codex::ttype::get_positive_int;
@@ -31,6 +36,7 @@ use mago_codex::ttype::shared::INT_ATOMIC;
 use mago_codex::ttype::shared::ONE_INT_ATOMIC;
 use mago_codex::ttype::shared::ZERO_INT_ATOMIC;
 use mago_codex::ttype::union::TUnion;
+use mago_codex::utils::php_integer_power;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -110,6 +116,11 @@ where
         result.set_ignore_nullable_issues(true);
         result.set_ignore_falsable_issues(true);
         assign_arithmetic_type(artifacts, result, binary);
+        return Ok(());
+    }
+
+    if is_isset_from_loop_mixed(Some(&left_type)) || is_isset_from_loop_mixed(Some(&right_type)) {
+        assign_arithmetic_type(artifacts, get_mixed_maybe_from_loop(true), binary);
         return Ok(());
     }
 
@@ -484,12 +495,19 @@ where
                     continue;
                 }
 
-                let numeric_results = determine_numeric_result(
+                let mut numeric_results = determine_numeric_result(
                     &binary.operator,
                     left_atomic,
                     right_atomic,
                     block_context.flags.inside_loop(),
                 );
+
+                if context.settings.strict_arithmetic
+                    && let (TAtomic::Scalar(TScalar::Integer(left_int)), TAtomic::Scalar(TScalar::Integer(right_int))) =
+                        (left_atomic, right_atomic)
+                {
+                    add_overflow_float(&binary.operator, *left_int, *right_int, &mut numeric_results);
+                }
 
                 // IntegerRangeType::fromInterval(): `**` gives never for an empty range, as `(-2) ** int<2, 5>`
                 if numeric_results.iter().any(|a| matches!(a, TAtomic::Never))
@@ -887,7 +905,9 @@ fn determine_numeric_result(op: &BinaryOperator<'_>, left: &TAtomic, right: &TAt
     if is_bitwise_op {
         let to_int = |atomic: &TAtomic| match atomic {
             TAtomic::Scalar(TScalar::Integer(i)) => *i,
-            TAtomic::Scalar(TScalar::Float(TFloat::Literal(v))) => TInteger::Literal(v.into_inner() as i64),
+            TAtomic::Scalar(TScalar::Float(float)) => {
+                float.get_literal_value().map_or(TInteger::Unspecified, |value| TInteger::Literal(value as i64))
+            }
             _ => TInteger::Unspecified,
         };
 
@@ -919,7 +939,7 @@ fn determine_numeric_result(op: &BinaryOperator<'_>, left: &TAtomic, right: &TAt
                         {
                             vec![TAtomic::Scalar(TScalar::literal_float(left as f64 / right as f64))]
                         } else {
-                            vec![TAtomic::Scalar(TScalar::int()), TAtomic::Scalar(TScalar::float())]
+                            vec![TAtomic::Scalar(TScalar::int()), TAtomic::Scalar(TScalar::finite_float())]
                         }
                     } else if matches!(op, BinaryOperator::Exponentiation(_)) {
                         integer_power_result(*left_int, *right_int)
@@ -942,13 +962,13 @@ fn determine_numeric_result(op: &BinaryOperator<'_>, left: &TAtomic, right: &TAt
             }
             _ => {
                 let left_f = match left {
-                    TAtomic::Scalar(TScalar::Float(TFloat::Literal(v))) => Some(v.into_inner()),
+                    TAtomic::Scalar(TScalar::Float(float)) => float.get_literal_value(),
                     TAtomic::Scalar(TScalar::Integer(i)) => i.get_literal_value().map(|v| v as f64),
                     _ => None,
                 };
 
                 let right_f = match right {
-                    TAtomic::Scalar(TScalar::Float(TFloat::Literal(v))) => Some(v.into_inner()),
+                    TAtomic::Scalar(TScalar::Float(float)) => float.get_literal_value(),
                     TAtomic::Scalar(TScalar::Integer(i)) => i.get_literal_value().map(|v| v as f64),
                     _ => None,
                 };
@@ -972,7 +992,7 @@ fn determine_numeric_result(op: &BinaryOperator<'_>, left: &TAtomic, right: &TAt
                     }
                 }
 
-                vec![TAtomic::Scalar(TScalar::float())]
+                float_result(op, left, right)
             }
         },
         _ => match op {
@@ -989,8 +1009,8 @@ fn determine_numeric_result(op: &BinaryOperator<'_>, left: &TAtomic, right: &TAt
 fn modulo_integer(atomic: &TAtomic) -> Option<i64> {
     match atomic {
         TAtomic::Scalar(TScalar::Integer(i)) => i.get_literal_value(),
-        TAtomic::Scalar(TScalar::Float(TFloat::Literal(v))) => {
-            let value = v.into_inner();
+        TAtomic::Scalar(TScalar::Float(float)) => {
+            let value = float.get_literal_value()?;
             if !value.is_finite() {
                 return Some(0);
             }
@@ -1005,6 +1025,57 @@ fn modulo_integer(atomic: &TAtomic) -> Option<i64> {
             Some(signed as i64)
         }
         _ => None,
+    }
+}
+
+/// The floats an unfolded `left op right` can give. Finite operands give a finite result unless it may pass
+/// `PHP_FLOAT_MAX`, which gives `INF` or `-INF`; `NAN` needs an infinite operand.
+fn float_result(op: &BinaryOperator<'_>, left: &TAtomic, right: &TAtomic) -> Vec<TAtomic> {
+    // The largest magnitude of a finite operand, `None` when it may be any finite float.
+    let magnitude = |atomic: &TAtomic| match atomic {
+        TAtomic::Scalar(TScalar::Integer(_)) => Some(Some(2f64.powi(63))),
+        TAtomic::Scalar(TScalar::Float(TFloat::Literal(value))) => Some(Some(value.abs())),
+        TAtomic::Scalar(TScalar::Float(TFloat::Finite | TFloat::UnspecifiedLiteral)) => Some(None),
+        _ => None,
+    };
+
+    let (Some(left_magnitude), Some(right_magnitude)) = (magnitude(left), magnitude(right)) else {
+        return vec![TAtomic::Scalar(TScalar::float())];
+    };
+
+    let stays_finite = match op {
+        // Adding less than half the gap below `PHP_FLOAT_MAX` cannot round past it.
+        BinaryOperator::Addition(_) | BinaryOperator::Subtraction(_) => {
+            left_magnitude.zip(right_magnitude).is_some_and(|(left, right)| left + right <= f64::MAX)
+                || [left_magnitude, right_magnitude].into_iter().flatten().any(|magnitude| magnitude < 2f64.powi(970))
+        }
+        BinaryOperator::Multiplication(_) => match (left_magnitude, right_magnitude) {
+            (Some(left), Some(right)) => left * right <= f64::MAX,
+            (Some(factor), None) | (None, Some(factor)) => factor <= 1.0,
+            (None, None) => false,
+        },
+        // A zero divisor throws, so an int divisor is at least 1 in size.
+        BinaryOperator::Division(_) => {
+            let divisor = match right {
+                TAtomic::Scalar(TScalar::Integer(_)) => Some(1.0),
+                TAtomic::Scalar(TScalar::Float(TFloat::Literal(value))) => Some(value.abs()),
+                _ => None,
+            };
+
+            divisor.is_some_and(|divisor| {
+                divisor >= 1.0 || left_magnitude.is_some_and(|dividend| dividend / divisor <= f64::MAX)
+            })
+        }
+        // `(-8.0) ** 0.5` is `NAN`.
+        _ => return vec![TAtomic::Scalar(TScalar::float())],
+    };
+
+    if stays_finite {
+        vec![TAtomic::Scalar(TScalar::finite_float())]
+    } else {
+        [TFloat::Finite, TFloat::PositiveInfinite, TFloat::NegativeInfinite]
+            .map(|float| TAtomic::Scalar(TScalar::Float(float)))
+            .to_vec()
     }
 }
 
@@ -1054,6 +1125,70 @@ fn string_bitwise_result(op: &BinaryOperator<'_>, left: &TAtomic, right: &TAtomi
 }
 
 /// `int + int`, `int - int` and `int * int` on bounded operands: a bound that leaves the int range is open.
+/// Adds the float an int `+`, `-`, `*` or `**` gives once it leaves the int range, when it may (an open bound is
+/// `PHP_INT_MIN` or `PHP_INT_MAX`): any finite float for `+`, `-` and `*`, any float for `**` (`10 ** 400` is `INF`).
+fn add_overflow_float(op: &BinaryOperator<'_>, left: TInteger, right: TInteger, results: &mut Vec<TAtomic>) {
+    if results.iter().any(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::Float(_)))) {
+        return;
+    }
+
+    let overflow = match op {
+        BinaryOperator::Addition(_) | BinaryOperator::Subtraction(_) | BinaryOperator::Multiplication(_) => {
+            let apply: fn(i128, i128) -> i128 = match op {
+                BinaryOperator::Addition(_) => |a, b| a + b,
+                BinaryOperator::Subtraction(_) => |a, b| a - b,
+                _ => |a, b| a * b,
+            };
+            let bounds = |integer: TInteger| {
+                let (minimum, maximum) = integer.get_bounds();
+                [i128::from(minimum.unwrap_or(i64::MIN)), i128::from(maximum.unwrap_or(i64::MAX))]
+            };
+
+            if let (Some(left), Some(right)) = (left.get_literal_value(), right.get_literal_value())
+                && let Err(_) = i64::try_from(apply(i128::from(left), i128::from(right)))
+            {
+                let value = match op {
+                    BinaryOperator::Addition(_) => left as f64 + right as f64,
+                    BinaryOperator::Subtraction(_) => left as f64 - right as f64,
+                    _ => left as f64 * right as f64,
+                };
+
+                *results = vec![TAtomic::Scalar(TScalar::literal_float(value))];
+
+                return;
+            }
+
+            bounds(left)
+                .into_iter()
+                .any(|left| bounds(right).into_iter().any(|right| i64::try_from(apply(left, right)).is_err()))
+                .then(|| TAtomic::Scalar(TScalar::finite_float()))
+        }
+        BinaryOperator::Exponentiation(_) => {
+            add_power_overflow_float(results);
+
+            return;
+        }
+        _ => None,
+    };
+
+    if let Some(overflow) = overflow
+        && !results.contains(&overflow)
+    {
+        results.push(overflow);
+    }
+}
+
+/// Adds the float an int power gives once it leaves the int range, when it may (`10 ** 400` is `INF`).
+pub(crate) fn add_power_overflow_float(results: &mut Vec<TAtomic>) {
+    let open = results.iter().any(|atomic| {
+        matches!(atomic, TAtomic::Scalar(TScalar::Integer(integer)) if integer.get_bounds().0.is_none() || integer.get_bounds().1.is_none())
+    });
+
+    if open && !results.iter().any(TAtomic::is_float) {
+        results.push(TAtomic::Scalar(TScalar::float()));
+    }
+}
+
 fn integer_overflow_result(op: &BinaryOperator<'_>, left: TInteger, right: TInteger) -> Option<TInteger> {
     let apply: fn(i128, i128) -> i128 = match op {
         BinaryOperator::Addition(_) => |a, b| a + b,
@@ -1084,7 +1219,13 @@ fn integer_overflow_result(op: &BinaryOperator<'_>, left: TInteger, right: TInte
 /// `int ** int`: a constant, an int range, or `int` and `float` (see `benevolent_power()`).
 pub(crate) fn integer_power_result(base: TInteger, exponent: TInteger) -> Vec<TAtomic> {
     if let (Some(base), Some(exponent)) = (base.get_literal_value(), exponent.get_literal_value()) {
-        let value = (base as f64).powf(exponent as f64);
+        let value = match u64::try_from(exponent) {
+            Ok(exponent) => match php_integer_power(base, exponent) {
+                Ok(value) => return vec![TAtomic::Scalar(TScalar::literal_int(value))],
+                Err(value) => value,
+            },
+            Err(_) => (base as f64).powf(exponent as f64),
+        };
 
         return vec![if value.is_finite() {
             TAtomic::Scalar(TScalar::literal_float(value))
@@ -1188,6 +1329,7 @@ fn calculate_int_arithmetic(op: &BinaryOperator<'_>, left: TInteger, right: TInt
         _ => return None,
     };
 
+    let result = result.normalized();
     if result.is_unspecified() { None } else { Some(result) }
 }
 
@@ -1208,20 +1350,23 @@ pub(crate) fn report_fractional_float_operand<A>(
         return;
     };
 
+    let text = php_float_string(value);
+    let representable = value.is_finite() && value >= i64::MIN as f64 && value < -(i64::MIN as f64);
     context.collector.report_with_code(
         IssueCode::ImplicitFloatToIntCast,
-        Issue::warning(format!("{operand_description} is converted to an int, which loses the value of `{value}`."))
-            .with_annotation(
-                Annotation::primary(operand_span)
-                    .with_message(format!("This float (`{value}`) does not fit an int exactly")),
-            )
-            .with_note("Bitwise and modulo operators convert their operands to int, dropping any fraction.")
-            .with_note(
-                "Since PHP 8.1 this emits \"Deprecated: Implicit conversion from float to int loses precision\".",
-            )
-            .with_help(
-                "Cast the operand explicitly with `(int)`, or round it first with `round()`, `floor()` or `ceil()`.",
-            ),
+        Issue::warning(format!(
+            "{operand_description} is converted to the int `{}`, which loses the value of `{text}`.",
+            php_float_to_int(value)
+        ))
+        .with_annotation(
+            Annotation::primary(operand_span).with_message(format!("This float (`{text}`) does not fit an int exactly")),
+        )
+        .with_note(if representable {
+            "PHP drops the fraction and emits \"Deprecated: Implicit conversion from float to int loses precision\" (since PHP 8.1)."
+        } else {
+            "The float is outside the int range; PHP 8.5 emits \"Warning: The float is not representable as an int\"."
+        })
+        .with_help("Convert it explicitly with `(int)`, or round it first with `round()`, `floor()` or `ceil()`."),
     );
 }
 
@@ -1239,6 +1384,42 @@ where
         }
         (TArray::List(left_list), TArray::Keyed(right_keyed)) => {
             return vec![TAtomic::Array(TArray::Keyed(compose_keyed_plus(&list_as_keyed(left_list), right_keyed)))];
+        }
+        (TArray::List(left_list), TArray::List(right_list))
+            if left_list.element_type.is_never() && right_list.element_type.is_never() =>
+        {
+            let left_elements = left_list.known_elements.as_deref().cloned().unwrap_or_default();
+            let mut elements = left_elements.clone();
+            for (index, (right_optional, right_value)) in
+                right_list.known_elements.iter().flat_map(|elements| elements.iter())
+            {
+                match left_elements.get(index) {
+                    Some((false, _)) => {}
+                    Some((true, left_value)) => {
+                        elements.insert(
+                            *index,
+                            (
+                                *right_optional,
+                                combine_union_types(
+                                    left_value,
+                                    right_value,
+                                    context.codebase,
+                                    context.settings.combiner_options(),
+                                ),
+                            ),
+                        );
+                    }
+                    None => {
+                        elements.insert(*index, (*right_optional, right_value.clone()));
+                    }
+                }
+            }
+
+            let mut list = TList::new(Arc::new(get_never()));
+            list.non_empty = elements.values().any(|(optional, _)| !optional);
+            list.known_elements = (!elements.is_empty()).then(|| elements.into());
+
+            return vec![TAtomic::Array(TArray::List(list))];
         }
         (TArray::List(_), TArray::List(_)) => {}
     }
@@ -1410,6 +1591,11 @@ fn definite_arithmetic_runtime_error(op: &BinaryOperator<'_>, right: &TAtomic) -
             let zero = modulo_integer(right) == Some(0);
 
             if zero { Some("Modulo by zero".to_string()) } else { None }
+        }
+        BinaryOperator::Division(_) => {
+            let zero = matches!(right.get_literal_int_value(), Some(0)) || right.get_literal_float_value() == Some(0.0);
+
+            if zero { Some("Division by zero".to_string()) } else { None }
         }
         BinaryOperator::LeftShift(_) | BinaryOperator::RightShift(_) => {
             let value = right

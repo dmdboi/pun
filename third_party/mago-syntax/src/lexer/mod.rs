@@ -79,7 +79,7 @@ mod internal;
 /// The lexer is designed to be used in a streaming fashion, where it reads the input source code in chunks
 /// and produces tokens incrementally. This allows for efficient processing of large source files and
 /// minimizes memory usage.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Lexer<'input> {
     input: Input<'input>,
     settings: LexerSettings,
@@ -89,7 +89,7 @@ pub struct Lexer<'input> {
     var_offset_depth: u32,
     expect_string_varname: bool,
     interpolation_depth: u16,
-    /// Buffer for tokens during string interpolation.
+    object_operator_end: Option<u32>,
     buffer: VecDeque<Token<'input>>,
 }
 
@@ -118,6 +118,7 @@ impl<'input> Lexer<'input> {
             var_offset_depth: 0,
             expect_string_varname: false,
             interpolation_depth: 0,
+            object_operator_end: None,
             buffer: VecDeque::new(),
         }
     }
@@ -143,6 +144,7 @@ impl<'input> Lexer<'input> {
             var_offset_depth: 0,
             expect_string_varname: false,
             interpolation_depth: 0,
+            object_operator_end: None,
             buffer: VecDeque::new(),
         }
     }
@@ -373,7 +375,7 @@ impl<'input> Lexer<'input> {
                     if !is_binary_string_prefix {
                         let (token_kind, len) = self.scan_identifier_or_keyword_info();
 
-                        if token_kind == TokenKind::HaltCompiler {
+                        if token_kind == TokenKind::HaltCompiler && !self.follows_object_operator(start) {
                             self.mode = LexerMode::Halt(HaltStage::LookingForLeftParenthesis);
                         }
 
@@ -400,7 +402,10 @@ impl<'input> Lexer<'input> {
                 let (token_kind, len) = match self.input.read(3) {
                     [b'!', b'=', b'='] => (TokenKind::BangEqualEqual, 3),
                     [b'?', b'?', b'='] => (TokenKind::QuestionQuestionEqual, 3),
-                    [b'?', b'-', b'>'] => (TokenKind::QuestionMinusGreaterThan, 3),
+                    [b'?', b'-', b'>'] => {
+                        self.object_operator_end = Some(start.offset + 3);
+                        (TokenKind::QuestionMinusGreaterThan, 3)
+                    }
                     [b'=', b'=', b'='] => (TokenKind::EqualEqualEqual, 3),
                     [b'.', b'.', b'.'] => (TokenKind::DotDotDot, 3),
                     [b'<', b'=', b'>'] => (TokenKind::LessThanEqualGreaterThan, 3),
@@ -440,7 +445,10 @@ impl<'input> Lexer<'input> {
                     [b'+', b'=', ..] => (TokenKind::PlusEqual, 2),
                     [b'%', b'=', ..] => (TokenKind::PercentEqual, 2),
                     [b'-', b'-', ..] => (TokenKind::MinusMinus, 2),
-                    [b'-', b'>', ..] => (TokenKind::MinusGreaterThan, 2),
+                    [b'-', b'>', ..] => {
+                        self.object_operator_end = Some(start.offset + 2);
+                        (TokenKind::MinusGreaterThan, 2)
+                    }
                     [b'-', b'=', ..] => (TokenKind::MinusEqual, 2),
                     [b'<', b'<', ..] => (TokenKind::LeftShift, 2),
                     [b'<', b'=', ..] => (TokenKind::LessThanEqual, 2),
@@ -1054,6 +1062,13 @@ impl<'input> Lexer<'input> {
                     break 'halt Some(Ok(self.token(TokenKind::Whitespace, whitespaces, start, end)));
                 }
 
+                if let Some((kind, length)) = scan_comment(self.input.read_remaining()) {
+                    let buffer = self.input.consume(length);
+                    let end = self.input.current_position();
+
+                    break 'halt Some(Ok(self.token(kind, buffer, start, end)));
+                }
+
                 match &stage {
                     HaltStage::LookingForLeftParenthesis => {
                         if self.input.is_at(b"(", false) {
@@ -1117,6 +1132,14 @@ impl<'input> Lexer<'input> {
                 }
             }
         }
+    }
+
+    /// Reports whether only whitespace and comments lie between the last `->` or `?->` and `position`.
+    ///
+    /// PHP reads a name there as a member name, never as a keyword.
+    #[inline(never)]
+    fn follows_object_operator(&self, position: Position) -> bool {
+        self.object_operator_end.is_some_and(|end| is_trivia(self.input.slice_in_range(end, position.offset)))
     }
 
     /// Fast path for scanning identifiers and keywords.
@@ -1904,6 +1927,41 @@ fn read_until_end_of_brace_interpolation(input: &Input, from: usize) -> u32 {
     }
 
     offset as u32
+}
+
+/// Reports whether `bytes` hold nothing but whitespace and comments.
+fn is_trivia(mut bytes: &[u8]) -> bool {
+    loop {
+        bytes = match bytes {
+            [] => return true,
+            [b' ' | b'\t' | b'\n' | b'\r', rest @ ..] => rest,
+            _ => match scan_comment(bytes) {
+                Some((_, length)) => &bytes[length..],
+                None => return false,
+            },
+        };
+    }
+}
+
+/// Scans the comment that `bytes` start with, if any, and returns its kind and length.
+fn scan_comment(bytes: &[u8]) -> Option<(TokenKind, usize)> {
+    match bytes {
+        [b'/', b'/', rest @ ..] => Some((TokenKind::SingleLineComment, 2 + scan_single_line_comment(rest))),
+        [b'#', rest @ ..] if !rest.starts_with(b"[") => {
+            Some((TokenKind::HashComment, 1 + scan_single_line_comment(rest)))
+        }
+        [b'/', b'*', rest @ ..] => {
+            let length = scan_multi_line_comment(rest)?;
+            let kind = if rest.starts_with(b"*") && length > 2 {
+                TokenKind::DocBlockComment
+            } else {
+                TokenKind::MultiLineComment
+            };
+
+            Some((kind, 2 + length))
+        }
+        _ => None,
+    }
 }
 
 /// Scan a multi-line comment using SIMD-accelerated search.

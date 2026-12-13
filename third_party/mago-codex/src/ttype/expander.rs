@@ -48,6 +48,7 @@ use crate::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use crate::ttype::atomic::scalar::int::TInteger;
 use crate::ttype::atomic::scalar::string::TString;
 use crate::ttype::atomic::scalar::string::TStringLiteral;
+use crate::ttype::builder::open_shape_from_intersection;
 use crate::ttype::combiner;
 use crate::ttype::comparator::ComparisonResult;
 use crate::ttype::comparator::union_comparator;
@@ -68,6 +69,28 @@ thread_local! {
     /// being expanded. Used to break cycles like `const int b = self::b;` where the inferred
     /// type of a constant is a reference to itself.
     static EXPANDING_CONSTANTS: RefCell<HashSet<(Word, Word), FixedState>> = const { RefCell::new(HashSet::with_hasher(FixedState::with_seed(0))) };
+
+    /// Thread-local set for tracking `properties-of` types being expanded, so a property typed with the
+    /// `properties-of` of its own class does not expand forever.
+    static EXPANDING_PROPERTIES_OF: RefCell<HashSet<Word, FixedState>> = const { RefCell::new(HashSet::with_hasher(FixedState::with_seed(0))) };
+}
+
+/// RAII guard for `properties-of` expansion cycle detection.
+struct PropertiesOfExpansionGuard {
+    id: Word,
+}
+
+impl PropertiesOfExpansionGuard {
+    #[must_use]
+    fn try_new(id: Word) -> Option<Self> {
+        EXPANDING_PROPERTIES_OF.with(|set| set.borrow_mut().insert(id)).then_some(Self { id })
+    }
+}
+
+impl Drop for PropertiesOfExpansionGuard {
+    fn drop(&mut self) {
+        EXPANDING_PROPERTIES_OF.with(|set| set.borrow_mut().remove(&self.id));
+    }
 }
 
 /// RAII guard to ensure alias expansion state is properly cleaned up.
@@ -688,6 +711,11 @@ fn expand_derived_intersection(
                     continue;
                 }
 
+                if let Some(open_shape) = open_shape_from_intersection(&base, additional) {
+                    next_results.push(open_shape);
+                    continue;
+                }
+
                 let mut result = base.clone();
                 if !result.add_intersection_type(additional.clone()) {
                     return vec![TAtomic::Derived(TDerived::Intersection(intersection.clone()))];
@@ -1035,54 +1063,38 @@ fn resolve_generic_static_type(
         return None;
     };
 
-    let special = classify_special_class_name(named.name.as_bytes());
-    if matches!(special, SpecialClassName::None) && !named.is_static && !named.is_this {
-        return resolve_generic_static_member(parameter, named, codebase);
-    }
-
-    if matches!(special, SpecialClassName::None)
-        && !generic_parameter_can_resolve_static(parameter, named.name, codebase)
-    {
-        return None;
-    }
-
-    let mut parameter = parameter.clone();
-    for intersection in named.intersection_types.iter().flat_map(|types| types.iter()) {
-        parameter.add_intersection_type(intersection.clone());
-    }
-
-    Some(parameter)
-}
-
-/// Pun: a `static` or `$this` member of an intersection (`Model&static`) on a template receiver
-/// (`class-string<TModel>`, `TModel of Model&Publishable`) resolves to the template, as PHPStan's
-/// `TypeCombinator::intersect()` gives `TModel` for `Model&TModel`: a conjunct the bound already implies is dropped,
-/// any other one stays on the template.
-fn resolve_generic_static_member(
-    parameter: &TGenericParameter,
-    named: &TNamedObject,
-    codebase: &CodebaseMetadata,
-) -> Option<TGenericParameter> {
-    let members = named.intersection_types.as_deref()?;
-    let is_static_member =
-        |member: &TAtomic| matches!(member, TAtomic::Object(TObject::Named(n)) if n.is_static || n.is_this);
-    let TAtomic::Object(TObject::Named(member)) = members.iter().find(|member| is_static_member(member))? else {
-        return None;
+    let resolves_to_parameter = |member: &TNamedObject| {
+        !matches!(classify_special_class_name(member.name.as_bytes()), SpecialClassName::None)
+            || ((member.is_static || member.is_this)
+                && generic_parameter_can_resolve_static(parameter, member.name, codebase))
     };
-    if !generic_parameter_can_resolve_static(parameter, member.name, codebase) {
-        return None;
+
+    let mut parameter = parameter.clone();
+    if resolves_to_parameter(named) {
+        for intersection in named.intersection_types.iter().flat_map(|types| types.iter()) {
+            parameter.add_intersection_type(intersection.clone());
+        }
+
+        return Some(parameter);
     }
 
-    let mut primary = named.clone();
-    primary.intersection_types = None;
-    let mut parameter = parameter.clone();
-    for other in std::iter::once(TAtomic::Object(TObject::Named(primary)))
-        .chain(members.iter().filter(|member| !is_static_member(member)).cloned())
-    {
-        let implied = matches!(&other, TAtomic::Object(TObject::Named(n))
-            if n.type_parameters.is_none() && generic_parameter_can_resolve_static(&parameter, n.name, codebase));
+    let intersections = named.intersection_types.as_deref()?;
+    let static_index = intersections.iter().position(
+        |intersection| matches!(intersection, TAtomic::Object(TObject::Named(member)) if resolves_to_parameter(member)),
+    )?;
+
+    let root = TAtomic::Object(TObject::Named(TNamedObject { intersection_types: None, ..named.clone() }));
+    let others = intersections.iter().enumerate().filter(|(index, _)| *index != static_index).map(|(_, member)| member);
+    for member in std::iter::once(&root).chain(others) {
+        // Pun: only a conjunct without type arguments is implied by the bound's class
+        let implied = matches!(
+            member,
+            TAtomic::Object(TObject::Named(member)) if member.type_parameters.is_none()
+                && generic_parameter_can_resolve_static(&parameter, member.name, codebase)
+        );
+
         if !implied {
-            parameter.add_intersection_type(other);
+            parameter.add_intersection_type(member.clone());
         }
     }
 
@@ -1095,11 +1107,12 @@ fn generic_parameter_can_resolve_static(
     codebase: &CodebaseMetadata,
 ) -> bool {
     parameter.constraint.types.iter().any(|atomic| match atomic {
-        // Pun: a bound's intersection members count too, so `static` of `Publishable` resolves to
-        // `TModel of Model&Publishable`
-        TAtomic::Object(TObject::Named(object)) => std::iter::once(object.name)
-            .chain(intersection_object_names(object))
-            .any(|name| codebase.is_instance_of(name.as_bytes(), expected_class.as_bytes())),
+        TAtomic::Object(TObject::Named(object)) => {
+            codebase.is_instance_of(object.name.as_bytes(), expected_class.as_bytes())
+                || object.intersection_types.iter().flat_map(|types| types.iter()).any(|intersection| {
+                    matches!(intersection, TAtomic::Object(TObject::Named(member)) if codebase.is_instance_of(member.name.as_bytes(), expected_class.as_bytes()))
+                })
+        }
         TAtomic::Object(TObject::Enum(object)) => {
             codebase.is_instance_of(object.name.as_bytes(), expected_class.as_bytes())
         }
@@ -1902,13 +1915,18 @@ fn expand_properties_of(
     codebase: &CodebaseMetadata,
     options: &TypeExpansionOptions,
 ) -> Vec<TAtomic> {
+    let unexpanded = TAtomic::Derived(TDerived::PropertiesOf(properties_of.clone()));
+    let Some(_guard) = PropertiesOfExpansionGuard::try_new(unexpanded.get_id()) else {
+        return vec![unexpanded];
+    };
+
     let mut target_type = properties_of.get_target_type().clone();
     expand_union(codebase, &mut target_type, options);
 
     let Some(mut keyed_array) =
         TPropertiesOf::get_properties_of_targets(&target_type.types, codebase, properties_of.visibility(), false)
     else {
-        return vec![TAtomic::Derived(TDerived::PropertiesOf(properties_of.clone()))];
+        return vec![unexpanded];
     };
 
     let mut skip_keyed_array = false;

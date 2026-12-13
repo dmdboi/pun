@@ -3,8 +3,8 @@ use mago_codex::ttype::TType;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::TCallable;
+use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
-use mago_codex::ttype::atomic::scalar::{TScalar, float::TFloat};
 use mago_codex::ttype::union::TUnion;
 use mago_span::{HasSpan, Span};
 use mago_syntax::cst::*;
@@ -101,7 +101,11 @@ fn value_type(c: &Checker, t: &TUnion) -> Type {
                     return t;
                 }
                 match a {
-                    TAtomic::Scalar(TScalar::Float(TFloat::Literal(f))) => Type::ConstFloat(f.0),
+                    TAtomic::Scalar(TScalar::Float(float))
+                        if let Some(value) = float.get_literal_value() =>
+                    {
+                        Type::ConstFloat(value)
+                    }
                     TAtomic::Callable(TCallable::Signature(sig)) => {
                         let signature = Box::new(Signature {
                             params: sig

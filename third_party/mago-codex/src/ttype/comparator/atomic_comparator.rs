@@ -21,6 +21,7 @@ use crate::ttype::atomic::object::with_properties::TObjectWithProperties;
 use crate::ttype::atomic::reference::TReference;
 use crate::ttype::atomic::scalar::TScalar;
 use crate::ttype::atomic::scalar::class_like_string::TClassLikeString;
+use crate::ttype::atomic::scalar::float::TFloat;
 use crate::ttype::atomic::scalar::int::TInteger;
 use crate::ttype::atomic::scalar::string::TString;
 use crate::ttype::atomic::scalar::string::TStringCasing;
@@ -242,7 +243,8 @@ pub fn is_contained_by(
     }
 
     if container_type_part.is_vanilla_mixed() || container_type_part.is_templated_as_vanilla_mixed() {
-        return true;
+        return !(matches!(container_type_part, TAtomic::Mixed(mixed) if mixed.is_non_null())
+            && matches!(input_type_part, TAtomic::Null));
     }
 
     if container_type_part.is_mixed() || container_type_part.is_templated_as_mixed() {
@@ -544,6 +546,14 @@ pub fn is_contained_by(
     if let TAtomic::GenericParameter(container_generic) = container_type_part
         && let TAtomic::GenericParameter(input_generic) = input_type_part
     {
+        if input_generic.parameter_name == container_generic.parameter_name
+            && input_generic.defining_entity == container_generic.defining_entity
+            && input_generic.intersection_types.is_none()
+            && container_generic.intersection_types.is_none()
+        {
+            return true;
+        }
+
         return union_comparator::is_contained_by(
             codebase,
             &input_generic.constraint,
@@ -732,6 +742,13 @@ pub(crate) fn can_be_identical(
         return true;
     }
 
+    if !allow_type_coercion
+        && (matches!(first_part, TAtomic::Scalar(TScalar::Float(TFloat::Nan)))
+            || matches!(second_part, TAtomic::Scalar(TScalar::Float(TFloat::Nan))))
+    {
+        return false;
+    }
+
     if let (TAtomic::Iterable(_), object @ TAtomic::Object(TObject::Named(named)))
     | (object @ TAtomic::Object(TObject::Named(named)), TAtomic::Iterable(_)) = (first_part, second_part)
         && !named.has_intersection_types()
@@ -804,6 +821,25 @@ pub(crate) fn can_be_identical(
         && can_atomic_be_callable(second_part, codebase)
     {
         return true;
+    }
+
+    if let (
+        TAtomic::Object(TObject::Named(named)),
+        TAtomic::Object(structural @ (TObject::HasMethod(_) | TObject::HasProperty(_))),
+    )
+    | (
+        TAtomic::Object(structural @ (TObject::HasMethod(_) | TObject::HasProperty(_))),
+        TAtomic::Object(TObject::Named(named)),
+    ) = (first_part, second_part)
+    {
+        let name = named.name.as_bytes();
+
+        return !codebase.get_class_like(name).is_some_and(|metadata| metadata.flags.is_final())
+            || match structural {
+                TObject::HasMethod(has_method) => codebase.method_exists(name, has_method.method.as_bytes()),
+                TObject::HasProperty(has_property) => codebase.property_exists(name, has_property.property.as_bytes()),
+                _ => true,
+            };
     }
 
     if let (TAtomic::Object(TObject::Enum(first_enum)), TAtomic::Object(TObject::Enum(second_enum))) =
@@ -971,8 +1007,7 @@ pub(crate) fn can_be_identical(
 
     if let (TAtomic::Scalar(TScalar::Integer(first_integer)), TAtomic::Scalar(TScalar::Integer(second_integer))) =
         (first_part, second_part)
-        && !first_integer.is_of_literal_origin()
-        && !second_integer.is_of_literal_origin()
+        && (inside_assertion || !first_integer.is_of_literal_origin() && !second_integer.is_of_literal_origin())
         && first_integer.overlaps(*second_integer)
     {
         return true;

@@ -94,7 +94,7 @@ where
     A: Arena,
 {
     let requests = context.plugin_registry.callback_invocations(
-        context.codebase, context.source_file, block_context, artifacts, identifier, invocation,
+        context.codebase, context.source_file, block_context, artifacts, context.settings, identifier, invocation,
     );
     if requests.is_empty() {
         return Ok(None);
@@ -147,6 +147,7 @@ where
         context.source_file,
         block_context,
         artifacts,
+        context.settings,
         identifier,
         invocation,
         context.external_analysis_session,

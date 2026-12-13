@@ -39,6 +39,7 @@ use crate::ttype::atomic::object::with_properties::TObjectWithProperties;
 use crate::ttype::atomic::reference::*;
 use crate::ttype::atomic::scalar::TScalar;
 use crate::ttype::atomic::scalar::class_like_string::*;
+use crate::ttype::atomic::scalar::float::TFloat;
 use crate::ttype::atomic::scalar::int::TInteger;
 use crate::ttype::atomic::scalar::string::TStringCasing;
 use crate::ttype::error::TypeError;
@@ -410,6 +411,9 @@ pub fn get_union_from_type(
                 MemberReferenceSelector::EndsWith(_, identifier) => {
                     TReferenceMemberSelector::EndsWith(word(identifier.value))
                 }
+                MemberReferenceSelector::Contains(_, identifier, _) => {
+                    TReferenceMemberSelector::Contains(word(identifier.value))
+                }
             };
 
             wrap_atomic(TAtomic::Reference(TReference::Member { class_like_name, member_selector }))
@@ -564,20 +568,32 @@ pub fn get_union_from_type(
         Type::UppercaseString(_) => get_uppercase_string(),
         Type::UnspecifiedLiteralInt(_) => get_unspecified_literal_int(),
         Type::UnspecifiedLiteralFloat(_) => get_unspecified_literal_float(),
+        Type::FiniteFloat(_) => get_finite_float(),
+        Type::InfiniteFloat(_) => TUnion::from_vec(vec![
+            TAtomic::Scalar(TScalar::Float(TFloat::PositiveInfinite)),
+            TAtomic::Scalar(TScalar::Float(TFloat::NegativeInfinite)),
+        ]),
+        Type::PositiveInfiniteFloat(_) => {
+            TUnion::from_atomic(TAtomic::Scalar(TScalar::Float(TFloat::PositiveInfinite)))
+        }
+        Type::NegativeInfiniteFloat(_) => {
+            TUnion::from_atomic(TAtomic::Scalar(TScalar::Float(TFloat::NegativeInfinite)))
+        }
+        Type::NanFloat(_) => TUnion::from_atomic(TAtomic::Scalar(TScalar::Float(TFloat::Nan))),
         Type::LiteralFloat(lit) => get_literal_float(*lit.value),
-        Type::LiteralInt(lit) => get_literal_int(lit.value as i64),
+        Type::LiteralInt(lit) => get_literal_number(lit.value, false),
         Type::LiteralString(lit) => {
             // PHPDoc's CST retains escapes; semantic literals must own the decoded PHP bytes,
             // using PHPStan's escape grammar rather than PHP's different source-string grammar.
             get_literal_string(word(pun_tokens::php_compat::unescape_phpdoc_string(lit.raw)))
         }
         Type::Negated(negated) => match negated.operand {
-            Type::LiteralInt(lit) => get_literal_int(i64::try_from(-(lit.value as i128)).unwrap_or(i64::MIN)),
+            Type::LiteralInt(lit) => get_literal_number(lit.value, true),
             Type::LiteralFloat(lit) => get_literal_float(-(*lit.value)),
             _ => return Err(TypeError::UnsupportedType(ttype.to_string(), ttype.span())),
         },
         Type::Posited(posited) => match posited.operand {
-            Type::LiteralInt(lit) => get_literal_int(lit.value as i64),
+            Type::LiteralInt(lit) => get_literal_number(lit.value, false),
             Type::LiteralFloat(lit) => get_literal_float(*lit.value),
             _ => return Err(TypeError::UnsupportedType(ttype.to_string(), ttype.span())),
         },
@@ -849,7 +865,15 @@ fn intersect_unions(left: TUnion, right: TUnion, ttype: &Type<'_>) -> Result<TUn
                 continue;
             }
 
-            let (mut intersection, intersected_type) = if left_type.can_be_intersected() {
+            let named_on_right = matches!(left_type, TAtomic::Object(TObject::HasMethod(_) | TObject::HasProperty(_)))
+                && matches!(
+                    right_type,
+                    TAtomic::Reference(TReference::Symbol { .. }) | TAtomic::Object(TObject::Named(_))
+                );
+
+            let (mut intersection, intersected_type) = if named_on_right {
+                (right_type.clone(), left_type.clone())
+            } else if left_type.can_be_intersected() {
                 if !right_type.can_be_intersected()
                     && let Some(deferred) = create_deferred_intersection(right_type.clone())
                 {
@@ -891,23 +915,57 @@ fn intersect_unions(left: TUnion, right: TUnion, ttype: &Type<'_>) -> Result<TUn
 }
 
 /// `array{a: T}&array<K, V>` is the older spelling of the open shape `array{a: T, ...<K, V>}`.
-fn open_shape_from_intersection(left: &TAtomic, right: &TAtomic) -> Option<TAtomic> {
+pub(crate) fn open_shape_from_intersection(left: &TAtomic, right: &TAtomic) -> Option<TAtomic> {
     let (TAtomic::Array(TArray::Keyed(left)), TAtomic::Array(TArray::Keyed(right))) = (left, right) else {
         return None;
     };
 
-    let (shape, generic) = match (left.known_items.is_some(), right.known_items.is_some()) {
-        (true, false) => (left, right),
-        (false, true) => (right, left),
-        _ => return None,
+    let (shape, generic) = match (&left.known_items, &right.known_items) {
+        (Some(_), None) => (left, right),
+        (None, Some(_)) => (right, left),
+        (Some(left_items), Some(right_items)) => {
+            if left.parameters.is_none()
+                || left.parameters != right.parameters
+                || left_items.keys().any(|key| right_items.contains_key(key))
+            {
+                return None;
+            }
+
+            let mut merged = left.clone();
+            Arc::make_mut(merged.known_items.as_mut()?).extend(right_items.iter().map(|(k, v)| (*k, v.clone())));
+            merged.non_empty |= right.non_empty;
+
+            return Some(TAtomic::Array(TArray::Keyed(merged)));
+        }
+        (None, None) => return None,
     };
 
     if shape.parameters.is_some() {
         return None;
     }
 
+    let parameters = generic.parameters.clone()?;
+    let key_types = parameters.0.types.as_ref();
+    let takes = |int: bool| {
+        key_types.iter().any(|key| match key {
+            TAtomic::Scalar(TScalar::Integer(_)) => int,
+            TAtomic::Scalar(TScalar::String(_) | TScalar::ClassLikeString(_)) => !int,
+            _ => true,
+        })
+    };
+
+    if shape.known_items.as_ref().is_some_and(|items| {
+        items.keys().any(|key| match key {
+            ArrayKey::Integer(_) => !takes(true),
+            ArrayKey::String(_) => !takes(false),
+            _ => false,
+        })
+    }) {
+        return None;
+    }
+
     let mut open_shape = shape.clone();
-    open_shape.parameters = Some(generic.parameters.clone()?);
+    open_shape.parameters = Some(parameters);
     open_shape.non_empty |= generic.non_empty;
 
     Some(TAtomic::Array(TArray::Keyed(open_shape)))
@@ -919,6 +977,7 @@ fn create_deferred_intersection(atomic: TAtomic) -> Option<TAtomic> {
         TAtomic::Variable(_)
             | TAtomic::Conditional(_)
             | TAtomic::Alias(_)
+            | TAtomic::Reference(TReference::Member { .. })
             | TAtomic::Derived(
                 TDerived::IndexAccess(_)
                     | TDerived::ValueOf(_)
@@ -1500,4 +1559,16 @@ fn get_template_atomic(defining_entities: &[GenericTemplate], parameter_name: Wo
         defining_entity: *template_source,
         intersection_types: None,
     })
+}
+
+/// The type of an integer literal written in a docblock, negated when `negative`: an `int`, or a `float` once the
+/// value leaves the range of `int`, as PHP does.
+fn get_literal_number(value: u64, negative: bool) -> TUnion {
+    match (i64::try_from(value), negative) {
+        (Ok(value), false) => get_literal_int(value),
+        (Ok(value), true) => get_literal_int(-value),
+        (Err(_), true) if value == i64::MIN.unsigned_abs() => get_literal_int(i64::MIN),
+        (Err(_), true) => get_literal_float(-(value as f64)),
+        (Err(_), false) => get_literal_float(value as f64),
+    }
 }

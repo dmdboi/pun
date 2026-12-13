@@ -82,10 +82,15 @@ pub struct BlockContext<'ctx> {
     pub possibly_assigned_variable_ids: WordSet,
     pub derived_local_sources: WordMap<Word>,
     pub foreach_variables: WordSet,
+    pub closure_captured_variables: WordSet,
+    pub closure_writes_static_properties: bool,
 
     /// Maps a variable holding the result of `get_class($source)` to `$source`, so that
     /// `get_class()` case narrowing on the holder propagates back to the tested variable.
     pub class_string_sources: WordMap<Word>,
+    /// Maps a variable to the variable or property it was assigned from while the value was an object,
+    /// so that a call on one also forgets what is known about the properties of the other.
+    pub object_alias_sources: WordMap<Word>,
     pub possibly_undefined_variable_ids: WordSet,
 
     /// Maps variable names to the number of times they have been referenced in the current scope.
@@ -243,7 +248,10 @@ impl<'ctx> BlockContext<'ctx> {
             possibly_assigned_variable_ids: self.possibly_assigned_variable_ids,
             derived_local_sources: self.derived_local_sources,
             foreach_variables: self.foreach_variables,
+            closure_captured_variables: self.closure_captured_variables,
+            closure_writes_static_properties: self.closure_writes_static_properties,
             class_string_sources: self.class_string_sources,
+            object_alias_sources: self.object_alias_sources,
             possibly_undefined_variable_ids: self.possibly_undefined_variable_ids,
             referenced_counts: self.referenced_counts,
             references_in_scope: self.references_in_scope,
@@ -310,7 +318,10 @@ impl<'ctx> BlockContext<'ctx> {
             possibly_assigned_variable_ids: WordSet::default(),
             derived_local_sources: WordMap::default(),
             foreach_variables: WordSet::default(),
+            closure_captured_variables: WordSet::default(),
+            closure_writes_static_properties: false,
             class_string_sources: WordMap::default(),
+            object_alias_sources: WordMap::default(),
             possibly_undefined_variable_ids: WordSet::default(),
             referenced_counts: WordMap::default(),
             references_in_scope: WordMap::default(),
@@ -493,8 +504,14 @@ impl<'ctx> BlockContext<'ctx> {
         clauses.retain(|clause| !Self::is_reconciled_clause(clause, changed_var_ids));
     }
 
+    /// Whether narrowing these variables applied the clause. A relation between two variables, like `$a < $b`,
+    /// stays: types cannot hold it, and narrowing does not break it.
     fn is_reconciled_clause(clause: &Clause, changed_var_ids: &WordSet) -> bool {
         clause.mentions_any(changed_var_ids)
+            && !clause
+                .possibilities
+                .values()
+                .all(|assertions| assertions.values().all(|assertion| assertion.referenced_variable().is_some()))
     }
 
     pub(crate) fn filter_clauses<'arena, A>(
@@ -640,6 +657,8 @@ impl<'ctx> BlockContext<'ctx> {
             !var_has_root(*var_id, remove_var_id)
                 && !uses_variable_as_offset(var_id.as_bytes(), remove_var_id.as_bytes())
         });
+        self.object_alias_sources
+            .retain(|alias, source| !var_has_root(*alias, remove_var_id) && !var_has_root(*source, remove_var_id));
     }
 
     /// Forgets what a true `in_array()` proved about an array whose items changed.
@@ -1075,14 +1094,14 @@ mod tests {
         let mut retained = clauses.clone();
         BlockContext::retain_unreconciled_clauses(&mut retained, &changed);
 
-        let expected = [1, 3, 4, 5];
+        let expected = [1, 2, 3, 4, 5];
         assert_eq!(retained.len(), expected.len());
         assert!(retained.iter().zip(expected).all(|(actual, index)| Rc::ptr_eq(actual, &clauses[index])));
 
         let owned = clauses.iter().map(|clause| clause.as_ref().clone()).collect();
         let (included, rejected) = BlockContext::remove_reconciled_clauses(&owned, &changed);
         assert_eq!(included.len(), retained.len());
-        assert_eq!(rejected.len(), 2);
+        assert_eq!(rejected.len(), 1);
         assert!(included.iter().zip(&retained).all(|(a, b)| a.possibilities == b.possibilities && a.wedge == b.wedge));
     }
 

@@ -200,7 +200,11 @@ fn atomic_ty(atomic: &TAtomic) -> Ty {
         }),
         TAtomic::Scalar(TScalar::Float(f)) => Ty::Float(match f {
             TFloat::Literal(v) => Scalar::Literal(v.to_string()),
-            TFloat::Float => Scalar::General,
+            // PHPStan has no finite float type, and `INF`, `-INF` and `NAN` are its constant floats
+            TFloat::Float | TFloat::Finite => Scalar::General,
+            TFloat::PositiveInfinite => Scalar::Literal(f64::INFINITY.to_string()),
+            TFloat::NegativeInfinite => Scalar::Literal(f64::NEG_INFINITY.to_string()),
+            TFloat::Nan => Scalar::Literal(f64::NAN.to_string()),
             TFloat::UnspecifiedLiteral => Scalar::Refined,
         }),
         TAtomic::Scalar(TScalar::String(s)) => Ty::Str(match s.get_known_literal_value() {

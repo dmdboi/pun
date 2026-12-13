@@ -54,6 +54,7 @@ use crate::resolver::method::collect_mixin_types;
 use crate::resolver::method::has_incomplete_hierarchy;
 use crate::resolver::selector::resolve_member_selector;
 use crate::utils::names::display_class_like_name;
+use crate::utils::symbol_existence::is_static_property_proven;
 use crate::utils::template::get_template_types_for_class_member;
 use crate::visibility::check_resolved_property_read_visibility;
 use crate::visibility::check_resolved_property_write_visibility;
@@ -116,10 +117,13 @@ where
 {
     let mut result = PropertyResolutionResult::default();
 
-    let was_inside_general_use = block_context.flags.inside_general_use();
-    block_context.flags.set_inside_general_use(true);
-    object_expression.analyze(context, block_context, artifacts)?;
-    block_context.flags.set_inside_general_use(was_inside_general_use);
+    // A compound write (`$o[$i++]->p .= 'x'`) has read the target already: PHP evaluates its object once.
+    if !for_assignment || artifacts.get_expression_type(object_expression).is_none() {
+        let was_inside_general_use = block_context.flags.inside_general_use();
+        block_context.flags.set_inside_general_use(true);
+        object_expression.analyze(context, block_context, artifacts)?;
+        block_context.flags.set_inside_general_use(was_inside_general_use);
+    }
 
     let short_circuit = (!is_null_safe
         && !matches!(property_selector, ClassLikeMemberSelector::Identifier(_))
@@ -163,6 +167,15 @@ where
         if let TAtomic::GenericParameter(TGenericParameter { constraint, .. }) = object_atomic {
             object_atomics.extend(constraint.types.iter());
 
+            continue;
+        }
+
+        if object_atomic.is_null()
+            && object_type.ignore_nullable_issues()
+            && !is_all_null
+            && !is_null_safe
+            && !block_context.flags.inside_isset()
+        {
             continue;
         }
 
@@ -444,6 +457,20 @@ where
             }
 
             if let Some(declaring_class_id) = resolved_property.declaring_class_id {
+                if !resolved_property.is_magic
+                    && let Some(declaring_class) = context.codebase.get_class_like(declaring_class_id.as_bytes())
+                {
+                    add_property_hook_thrown_exceptions(
+                        context.codebase,
+                        block_context,
+                        object_expression,
+                        declaring_class,
+                        *prop_name,
+                        for_assignment,
+                        property_selector.span(),
+                    );
+                }
+
                 if for_assignment {
                     artifacts.symbol_references.add_reference_for_property_write(
                         &block_context.scope,
@@ -642,6 +669,34 @@ pub fn get_enum_builtin_property_type(
     };
 
     if types.is_empty() { None } else { Some(TUnion::from_vec(types)) }
+}
+
+pub(crate) fn add_property_hook_thrown_exceptions(
+    codebase: &CodebaseMetadata,
+    block_context: &mut BlockContext<'_>,
+    object_expression: &Expression,
+    declaring_class: &ClassLikeMetadata,
+    prop_name: Word,
+    for_assignment: bool,
+    span: Span,
+) {
+    let Some(hook) = declaring_class
+        .properties
+        .get(&prop_name)
+        .and_then(|property| property.hooks.get(&word(if for_assignment { b"set" } else { b"get" })))
+    else {
+        return;
+    };
+
+    if is_backing_store_access(object_expression, prop_name, block_context) {
+        return;
+    }
+
+    for thrown_type in codebase.get_property_hook_thrown_types(declaring_class, prop_name, hook) {
+        for exception in thrown_type.type_union.types.iter().flat_map(TAtomic::get_all_object_names) {
+            block_context.possibly_thrown_exceptions.entry(exception).or_default().insert(span);
+        }
+    }
 }
 
 /// Checks if this is a backing store access: `$this->prop` inside a hook for that property.
@@ -1241,7 +1296,7 @@ where
 
         let prop_name_without_dollar = word(trim_start_byte(prop_name.as_bytes(), b'$'));
         if let TObject::Named(named_object) = object
-            && type_has_property_assertion(named_object.get_intersection_types(), prop_name_without_dollar)
+            && has_proven_property(block_context, named_object, prop_name_without_dollar)
         {
             record_asserted_descendant_property_references(
                 context,
@@ -1500,7 +1555,7 @@ fn record_asserted_descendant_property_references<'ctx, A>(
     A: Arena,
 {
     let property_name_without_dollar = word(trim_start_byte(property_name.as_bytes(), b'$'));
-    if !type_has_property_assertion(object.get_intersection_types(), property_name_without_dollar) {
+    if !has_proven_property(block_context, object, property_name_without_dollar) {
         return;
     }
 
@@ -2081,6 +2136,11 @@ pub(super) fn report_magic_property_without_get_set_method<A>(
             format!("Add a `public function {magic_method_name}()` to the `{classname}` class to handle magic property access.")
         ),
     );
+}
+
+fn has_proven_property(block_context: &BlockContext<'_>, object: &TNamedObject, property_name: Word) -> bool {
+    type_has_property_assertion(object.get_intersection_types(), property_name)
+        || (object.is_static && is_static_property_proven(block_context, property_name))
 }
 
 fn type_has_property_assertion(intersection_types: Option<&[TAtomic]>, property_name: Word) -> bool {

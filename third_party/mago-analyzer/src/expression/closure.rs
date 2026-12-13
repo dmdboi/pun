@@ -19,6 +19,8 @@ use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Closure;
+use mago_syntax::cst::ClosureUseClause;
+use mago_syntax::cst::Node;
 use mago_word::word;
 
 use crate::analyzable::Analyzable;
@@ -34,6 +36,7 @@ use crate::statement::function_like::FunctionLikeBody;
 use crate::statement::function_like::analyze_function_like;
 use crate::statement::function_like::resolve_closure_like_type;
 use crate::statement::function_like::unused_parameter;
+use crate::utils::expression::variable::get_variables_with_mutated_objects;
 use crate::utils::expression::variable::is_readonly_property_chain;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Closure<'arena> {
@@ -117,6 +120,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Closure<'arena> {
 
         // the right side's seed applies to this closure's uses only, never inside its body
         let assign_by_ref_seed = context.assign_by_ref_seed.take();
+
+        let (mutated_objects, writes_static_property) = get_variables_with_mutated_objects(Node::Block(&self.body));
+        block_context.closure_writes_static_properties |= writes_static_property;
+        if self.r#static.is_none() && mutated_objects.contains(b"$this".as_slice()) {
+            block_context.closure_captured_variables.insert(word(b"$this"));
+        }
         let mut variable_spans = HashMap::default();
         if let Some(use_clause) = self.use_clause.as_ref() {
             for use_variable in &use_clause.variables {
@@ -133,6 +142,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Closure<'arena> {
                     use_variable.variable.analyze(context, block_context, artifacts)?;
                     block_context.flags.set_inside_general_use(was_inside_general_use);
                     block_context.flags.set_inside_variable_reference(was_inside_variable_reference);
+                }
+
+                if mutated_objects.contains(variable_bytes) {
+                    block_context.closure_captured_variables.insert(word(variable_bytes));
                 }
 
                 let variable_span = use_variable.variable.span;
@@ -230,6 +243,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Closure<'arena> {
                         continue;
                     };
 
+                    if !offsets_are_captured(stripped_variable_id, use_clause) {
+                        continue;
+                    }
+
                     if stripped_variable_id.starts_with(b"[")
                         || (stripped_variable_id.starts_with(b"-")
                             && is_readonly_property_chain(
@@ -290,7 +307,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Closure<'arena> {
             self.return_type_hint.as_ref(),
         );
 
-        let inferred_parameter_types = artifacts.inferred_parameter_types.take().or_else(|| {
+        let signature_hint = artifacts.closure_signature_hints.remove(&self.span());
+        let inferred_parameter_types = match &signature_hint {
+            Some((parameter_types, _)) => Some(parameter_types.clone()),
+            None => artifacts.inferred_parameter_types.take(),
+        }
+        .or_else(|| {
             artifacts.callback_parameter_types.remove(&self.span()).map(|types| types.into_iter().enumerate().collect())
         });
         // ClosureTypeResolver: nothing types a closure written outside of a call's arguments
@@ -311,7 +333,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Closure<'arena> {
             Some(types) => Some(types.clone().into_iter().collect()),
             None => inferred_parameter_types,
         };
-        let inferred_return_type = artifacts.inferred_return_type.take();
+        let inferred_return_type = match signature_hint {
+            Some((_, return_type)) => return_type,
+            None => artifacts.inferred_return_type.take(),
+        };
         let inner_artifacts = analyze_function_like(
             context,
             artifacts,
@@ -638,4 +663,16 @@ mod tests {
             };
         "},
     }
+}
+
+fn offsets_are_captured(path: &[u8], use_clause: &ClosureUseClause<'_>) -> bool {
+    memchr::memmem::find_iter(path, b"[$").all(|start| {
+        let name = &path[start + 1..];
+        let end = name[1..]
+            .iter()
+            .position(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_'))
+            .map_or(name.len(), |length| length + 1);
+
+        use_clause.variables.iter().any(|use_variable| use_variable.variable.name == &name[..end])
+    })
 }

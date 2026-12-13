@@ -1295,6 +1295,9 @@ impl Checker<'_, '_> {
                 _ => Type::Int,
             },
             TScalar::Float(TFloat::Literal(f)) => Type::ConstFloat(f.0),
+            TScalar::Float(TFloat::PositiveInfinite) => Type::ConstFloat(f64::INFINITY),
+            TScalar::Float(TFloat::NegativeInfinite) => Type::ConstFloat(f64::NEG_INFINITY),
+            TScalar::Float(TFloat::Nan) => Type::ConstFloat(f64::NAN),
             TScalar::Float(_) => Type::Float,
             TScalar::String(s) => {
                 if let Some(TStringLiteral::Value(v)) = &s.literal {

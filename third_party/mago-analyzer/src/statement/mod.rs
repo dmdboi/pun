@@ -13,6 +13,8 @@ use mago_syntax::comments::docblock::PrecedingDocblocks;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::DoWhile;
+use mago_syntax::cst::CompositeString;
+use mago_syntax::cst::DeclareBody;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::ExpressionStatement;
 use mago_syntax::cst::For;
@@ -164,9 +166,14 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
 
         let was_terminated = block_context.flags.has_returned();
         let result = match self {
+            Statement::Declare(declare) => match &declare.body {
+                DeclareBody::Statement(statement) => statement.analyze(context, block_context, artifacts),
+                DeclareBody::ColonDelimited(body) => {
+                    analyze_statements(body.statements.as_slice(), context, block_context, artifacts)
+                }
+            },
             Statement::Inline(_)
             | Statement::OpeningTag(_)
-            | Statement::Declare(_)
             | Statement::Noop(_)
             | Statement::ClosingTag(_)
             | Statement::HaltCompiler(_) => {
@@ -441,6 +448,7 @@ fn detect_unused_statement_expressions<'ast, 'arena, A>(
 
     let useless_expression_message: &str = match expression {
         Expression::Literal(_) => "Evaluating a literal as a statement has no effect.",
+        Expression::CompositeString(CompositeString::ShellExecute(_)) => return,
         Expression::CompositeString(_) => "Evaluating a string as a statement has no effect.",
         Expression::Array(_) | Expression::LegacyArray(_) | Expression::List(_) => {
             "Creating an array or list as a statement has no effect."
@@ -522,7 +530,11 @@ fn detect_unused_statement_expressions<'ast, 'arena, A>(
             let name = context.resolved_names.get(function_name);
 
             let Some(function) = context.codebase.get_function(name).or_else(|| {
-                if function_name.is_local() { context.codebase.get_function(unqualified_name) } else { None }
+                if function_name.is_local() && !context.resolved_names.is_imported(function_name) {
+                    context.codebase.get_function(unqualified_name)
+                } else {
+                    None
+                }
             }) else {
                 return;
             };

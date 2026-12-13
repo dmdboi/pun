@@ -1,6 +1,7 @@
 use mago_allocator::Arena;
 use mago_names::scope::NamespaceScope;
 use mago_phpdoc_syntax::cst::AssertPattern;
+use mago_phpdoc_syntax::cst::AssertSubject;
 use mago_phpdoc_syntax::cst::AssertTagValue;
 use mago_phpdoc_syntax::cst::Element;
 use mago_phpdoc_syntax::cst::TagValue;
@@ -13,10 +14,12 @@ use mago_span::Span;
 use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::Block;
 use mago_syntax::cst::Closure;
+use mago_syntax::cst::Expression;
 use mago_syntax::cst::ForBody;
 use mago_syntax::cst::ForeachBody;
 use mago_syntax::cst::Function;
 use mago_syntax::cst::IfBody;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::ModifierSequenceExt;
@@ -30,6 +33,7 @@ use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::WordSet;
 use mago_word::ascii_lowercase_word;
+use mago_word::concat_word;
 use mago_word::word;
 
 use crate::assertion::Assertion;
@@ -46,6 +50,7 @@ use crate::scanner::Context;
 use crate::scanner::assertion_inference::infer_assertions_from_block_body;
 use crate::scanner::assertion_inference::infer_assertions_from_expression_body;
 use crate::scanner::attribute::scan_attribute_lists;
+use crate::scanner::bound_names_itself;
 use crate::scanner::docblock::apply_function_like_metadata_flag;
 use crate::scanner::docblock::assertion_subject_word;
 use crate::scanner::docblock::find_most_trusted_tag;
@@ -56,16 +61,22 @@ use crate::scanner::parameter::scan_function_like_parameter;
 use crate::scanner::parameter::scan_function_like_parameter_with_constants;
 use crate::scanner::ttype::get_type_metadata_from_hint;
 use crate::scanner::ttype::get_type_metadata_from_type;
+use crate::scanner::ttype::merge_return_type_with_native;
 use crate::scanner::ttype::merge_type_preserving_nullability;
 use crate::scanner::typing_error_issue;
 use crate::scanner::version_claim::evaluate_version_attributes;
+use crate::ttype::atomic::TAtomic;
+use crate::ttype::atomic::mixed::TMixed;
+use crate::ttype::atomic::reference::TReference;
 use crate::ttype::builder;
 use crate::ttype::builder::reject_unresolvable_tag_variable;
+use crate::ttype::get_empty;
 use crate::ttype::get_mixed;
 use crate::ttype::get_string;
 use crate::ttype::resolution::TypeResolutionContext;
 use crate::ttype::template::GenericTemplate;
 use crate::visibility::Visibility;
+use mago_database::file::FileType;
 
 #[inline]
 pub fn scan_method<'arena, A>(
@@ -448,7 +459,11 @@ fn scan_function_like_docblock<A>(
             };
 
             let template_name = word(template.name.value);
-            let placeholder = type_context.get_template_definitions_mut().remove(&template_name);
+            let placeholder = if bound_names_itself(template) {
+                type_context.get_template_definitions_mut().remove(&template_name)
+            } else {
+                type_context.get_template_definitions_mut().get(&template_name).cloned()
+            };
             let bound = match &template.bound {
                 Some(bound) if resolve_bounds => {
                     builder::get_union_from_type(bound.r#type, scope, &type_context, classname).ok()
@@ -477,7 +492,9 @@ fn scan_function_like_docblock<A>(
         };
 
         let template_name = word(template.name.value);
-        type_context.get_template_definitions_mut().remove(&template_name);
+        if bound_names_itself(template) {
+            type_context.get_template_definitions_mut().remove(&template_name);
+        }
         let template_as_type = if let Some(bound) = &template.bound {
             match builder::get_union_from_type(bound.r#type, scope, &type_context, classname) {
                 Ok(tunion) => tunion,
@@ -711,7 +728,11 @@ fn scan_function_like_docblock<A>(
                     return_type_signature
                 } else {
                     let real_type = metadata.return_type_declaration_metadata.as_ref();
-                    merge_type_preserving_nullability(return_type_signature, real_type)
+                    if matches!(context.file.file_type, FileType::Host | FileType::Vendored) {
+                        merge_return_type_with_native(return_type_signature, real_type)
+                    } else {
+                        merge_type_preserving_nullability(return_type_signature, real_type)
+                    }
                 };
                 metadata.set_return_type_metadata(Some(return_type_signature));
             }
@@ -815,6 +836,36 @@ fn scan_function_like_docblock<A>(
         else {
             continue;
         };
+
+        if assertion_tag
+            .description
+            .is_some_and(|description| description.span.start.offset == assertion_tag.subject.span().end.offset)
+        {
+            continue;
+        }
+
+        let mut subject_root = &assertion_tag.subject;
+        while let AssertSubject::Method { object, .. } | AssertSubject::Property { object, .. } = subject_root {
+            subject_root = object;
+        }
+
+        if let AssertSubject::Parameter { variable } = subject_root
+            && (variable.value != b"$this" || matches!(metadata.kind, FunctionLikeKind::Function))
+            && metadata.get_parameter(word(variable.value)).is_none()
+        {
+            metadata.issues.push(
+                Issue::error("The assertion names an unknown parameter.")
+                    .with_code(ScanningIssueKind::InvalidAssertionTag)
+                    .with_annotation(
+                        Annotation::primary(assertion_tag.span())
+                            .with_message(format!("Parameter `{variable}` does not exist")),
+                    )
+                    .with_note("An assertion can only describe a parameter, a property or method of one, or `$this` in a method.")
+                    .with_help("Check for typos or ensure this parameter exists in the function signature."),
+            );
+
+            continue;
+        }
 
         let assertion_subject = assertion_subject_word(&assertion_tag.subject);
         let assertions = parse_assertions_from_tag(assertion_tag, classname, &type_context, scope, metadata);
@@ -972,12 +1023,18 @@ fn parse_assertions_from_tag(
             }
             (false, true) => {
                 for atomic in type_metadata.type_union.types.into_owned() {
-                    assertions.push(Assertion::IsNotType(atomic));
+                    match truthiness_keyword(&atomic) {
+                        Some(keyword_types) => assertions.extend(keyword_types.into_iter().map(Assertion::IsNotType)),
+                        None => assertions.push(Assertion::IsNotType(atomic)),
+                    }
                 }
             }
             (false, false) => {
                 for atomic in type_metadata.type_union.types.into_owned() {
-                    assertions.push(Assertion::IsType(atomic));
+                    match truthiness_keyword(&atomic) {
+                        Some(keyword_types) => assertions.extend(keyword_types.into_iter().map(Assertion::IsType)),
+                        None => assertions.push(Assertion::IsType(atomic)),
+                    }
                 }
             }
         },
@@ -991,6 +1048,23 @@ fn parse_assertions_from_tag(
     }
 
     assertions
+}
+
+/// `truthy` and `falsy` inside an asserted union are the truthiness keywords, not class names.
+fn truthiness_keyword(atomic: &TAtomic) -> Option<Vec<TAtomic>> {
+    let TAtomic::Reference(TReference::Symbol { name, parameters: None, intersection_types: None, .. }) = atomic else {
+        return None;
+    };
+
+    let bytes = name.as_bytes();
+    let short_name = bytes.rsplit(|byte| *byte == b'\\').next().unwrap_or(bytes);
+    if short_name.eq_ignore_ascii_case(b"truthy") {
+        Some(vec![TAtomic::Mixed(TMixed::truthy())])
+    } else if short_name.eq_ignore_ascii_case(b"falsy") {
+        Some(get_empty().types.into_owned())
+    } else {
+        None
+    }
 }
 
 /// Collects every variable imported via `global $x;` anywhere in `block`, without
@@ -1101,6 +1175,17 @@ fn collect_globals_from_statement(statement: &Statement, globals: &mut WordSet) 
                 for statement in &finally.block.statements {
                     collect_globals_from_statement(statement, globals);
                 }
+            }
+        }
+        Statement::Expression(statement) => {
+            if let Expression::Assignment(assignment) = statement.expression
+                && let Expression::ArrayAccess(access) = assignment.lhs
+                && let Expression::Variable(Variable::Direct(base)) = access.array
+                && base.name == b"$GLOBALS"
+                && let Expression::Literal(Literal::String(key)) = access.index
+                && let Some(name) = key.value
+            {
+                globals.insert(concat_word!(b"$", name));
             }
         }
         _ => {}

@@ -168,6 +168,28 @@ pub(crate) fn is_contained_by(
             .extend(parameter_comparison_result.type_variable_lower_bounds);
     }
 
+    if let Some(variadic_type) = input_params
+        .last()
+        .filter(|parameter| parameter.is_variadic())
+        .and_then(|parameter| parameter.get_type_signature())
+    {
+        for container_parameter_type in
+            container_params.iter().skip(input_params.len()).filter_map(|parameter| parameter.get_type_signature())
+        {
+            if !container_parameter_type.is_mixed()
+                && !container_parameter_type.has_template_types()
+                && !union_comparator::is_contained_by_with_erased_template_arguments(
+                    codebase,
+                    container_parameter_type,
+                    variadic_type,
+                    &mut ComparisonResult::new(),
+                )
+            {
+                return false;
+            }
+        }
+    }
+
     let Some(container_return_type) = container_signature.get_return_type() else {
         return true;
     };
@@ -206,7 +228,8 @@ fn bind_own_templates(
     signature: &TCallableSignature,
     container_parameters: &[TCallableParameter],
 ) -> Option<TCallableSignature> {
-    let templates = &codebase.get_function_like(&signature.get_source()?)?.template_types;
+    let metadata = codebase.get_function_like(&signature.get_source()?)?;
+    let templates = &metadata.template_types;
     if templates.is_empty() {
         return None;
     }
@@ -217,6 +240,18 @@ fn bind_own_templates(
             (parameter.get_type_signature(), container_parameter.get_type_signature())
         {
             bind_own_templates_in(codebase, templates, parameter_type, container_type, &mut bounds);
+        }
+    }
+
+    if !container_parameters.last().is_some_and(TCallableParameter::is_variadic) {
+        for (parameter, parameter_metadata) in
+            signature.get_parameters().iter().zip(&metadata.parameters).skip(container_parameters.len())
+        {
+            if let (Some(parameter_type), Some(default_type)) =
+                (parameter.get_type_signature(), parameter_metadata.default_type.as_ref())
+            {
+                bind_own_templates_in(codebase, templates, parameter_type, &default_type.type_union, &mut bounds);
+            }
         }
     }
 

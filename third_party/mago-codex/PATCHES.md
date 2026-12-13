@@ -1,17 +1,58 @@
-# Mago codex 1.65.1: maintained patch
+# Mago codex 1.66.2: maintained patch
 
 ## Source
 
-The library source and normalized manifest come from the published `mago-codex` 1.65.1 package
-(checksum `172cc7b01ac70e2f23489b7e88db18e992be3db057b10ce9482a51b770cd5a2d`). Its
+The library source and normalized manifest come from the published `mago-codex` 1.66.2 package
+(checksum `bca9fed81e75d2e24dfefde219a9096c9cd71e3f86f7833b09a0ae4f34503a6d`). Its
 `.cargo_vcs_info.json` identifies upstream revision
-[`899c0111`](https://github.com/carthage-software/mago/tree/899c01112212046842f3e83dc4503d1f1c068215/crates/codex).
+[`08eaa50e`](https://github.com/carthage-software/mago/tree/08eaa50e7d0eb3432b49423aaf21840e40ee84db/crates/codex).
 Both license files come from that revision. Registry bookkeeping, the package lockfile, external
 tests, and benchmarks are omitted, along with their manifest targets and development dependencies.
-Sibling Mago dependencies remain pinned to `=1.65.1`. The root manifest patches this crate and
+Sibling Mago dependencies remain pinned to `=1.66.2`. The root manifest patches this crate and
 excludes its directory from Pun's workspace members.
 
+## Superseded by upstream 1.66.x
 
+These patches, or the named parts of them, were removed in the 1.66.2 merge because upstream now ships the behaviour.
+
+- `populator/templates.rs`, "A class's own binding of an ancestor's templates": upstream's `bound_by_class` does the
+  same.
+- `ttype/builder.rs`: Pun's `i128` clamp of a negated int literal; upstream's `get_literal_number()` handles it. Pun's
+  `unescape_phpdoc_string()` stays.
+- `ttype/expander.rs`: `resolve_generic_static_member()` is deleted, since upstream's `resolves_to_parameter` resolves
+  the same members. Pun's rule that only a conjunct without type parameters is implied stays. The intersection
+  members in `generic_parameter_can_resolve_static()` are upstream's.
+- `ttype/combiner.rs` `combine_atomic()`, "An empty array after a list keeps an earlier keyed array" (#335): upstream
+  now leaves the keyed-array state in place when `had_previous_keyed_array` is set.
+  `crates/pun-analyse/tests/array_cast_null_union.rs` still covers it.
+
+## Mago 1.66.x changes rejected for PHPStan parity
+
+- `ttype/combiner.rs`: `split_int_keyed_arrays()` is deleted. PHPStan merges `array<int, int>|array<string, string>`
+  into one array. Pun's object-parameter and test hunks stay.
+- `ttype/mod.rs`: Pun's intersection construction stays ("Object intersection construction"); upstream's
+  `add_intersection_parts()` is removed.
+- `ttype/template/inferred_type_replacer.rs`: Pun's benevolent replacement stays.
+- `metadata/class_like_constant.rs` `narrow_to_native_type()` and its calls in `metadata/mod.rs`, `ttype/expander.rs`
+  and mago-analyzer's `resolver/class_constant.rs`. A class constant fetched by name keeps the type of its initializer:
+  PHPStan's `getClassConstFetchTypeByReflection()` passes the native type only to `resolveClassConstantType()`, which
+  uses it for dynamic constants. `public const int NATIVE = number();` dumps `mixed`, not `int`
+  (`tests/initializer_expressions.rs`). Late-static fetches keep Pun's `expand_class_constant_value()`.
+
+## Mago 1.66.x merge adaptations
+
+- `scanner/inference/mod.rs`: upstream's `constants` parameter is threaded through Pun's `InferenceContext`.
+- `ttype/cast.rs`: Pun's mixed, `LiteralAny` and unknown-class arms, plus upstream's `can_array_be_callable()`.
+- `ttype/comparator/generic_comparator.rs`: upstream's contravariant restructure, with Pun's `is_only_accepted`
+  propagation.
+- `ttype/comparator/union_comparator.rs` `split_shape_variants()`: upstream's `elements.len() - first_optional + 1`
+  assumes a list's known indices run from 0 without gaps. After `$m[1] ?? 0` on a `preg_match()` result the list has
+  gaps (PHPStan dumps `list{0: string, 2?: …, 3?: …}` after `!isset($m[1])`), so the first optional index can pass
+  the number of known elements, and the subtraction overflowed in debug builds (dev-null's `YouTube.php`). The
+  subtraction is checked and such a list is not split, which is what upstream's wrapping release build does.
+- `ttype/combiner.rs`, `ttype/comparator/union_comparator.rs`, `scanner/inference/mod.rs`: upstream's new array
+  literals carry Pun's `callable: None` field, and keyed items are Pun's `KnownItems` (an `IndexMap`), not a
+  `BTreeMap`.
 
 ## Superseded by upstream 1.65.0
 
@@ -1597,13 +1638,3 @@ spliced in a loop became a bare `list`, its elements mixed. PHPStan compares a c
 list now has no general key type, as a keyed array without parameters, and its known elements are compared one by one.
 `crates/pun-analyse/tests/splice_list_property.rs` covers it, with keyed-array and non-matching-list controls, against
 PHPStan 2.3.5.
-
-## An empty array after a list keeps an earlier keyed array
-
-`ttype/combiner.rs` `combine_atomic()`: when an empty `array{}` is combined after a list, the list absorbs it (its known
-elements become optional) and the keyed-array state was cleared. A keyed array combined before the empty one, such as
-`array<mixed>`, was dropped with that state. So `(array)` on `string|array<mixed>|null` (`array{string}`, `array<mixed>`,
-`array{}`) became `array{0?: string}`, while `array<mixed>|string|null` gave `array<mixed>`. PHPStan's
-`UnionType::toArray()` gives `array<mixed>` in any order. The empty array now leaves an earlier keyed array in place.
-`crates/pun-analyse/tests/array_cast_null_union.rs` covers it, with no-`null` and list-member controls,
-against PHPStan 2.3.5.

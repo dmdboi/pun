@@ -6,7 +6,7 @@ Status: the housekeeping parts every command depends on (C0, C10-C14).
 
 **Today.** A Cargo workspace of 11 crates (`punphp-<x>` packages, all `publish = false`). Five use the shared
 `[workspace.lints]`; the six that port upstream PHP carry their own `[lints]` table. The Mago crates are pinned at
-`=1.65.1`. CI runs the rule-mapping and docs checks, shellcheck on the installer, rustfmt, clippy with
+`=1.66.2`. CI runs the rule-mapping and docs checks, shellcheck on the installer, rustfmt, clippy with
 `-D warnings`, the tests under cargo-nextest (`punphp-analyse` in its own job), parity, fuzz, and a macOS build on
 Rust 1.100 (the release toolchain). The Coverage workflow runs `scripts/coverage.sh` (100% per crate) on request.
 cargo-dist releases on tags. The oracle is pinned in `.oracle/` (reference/oracle.md); the corpus projects are in

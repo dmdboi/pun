@@ -710,6 +710,17 @@ where
             &mut comparison_result,
         );
 
+        // `NAN` is identical to nothing, yet it is a float: a contained subject is never disjoint.
+        // GenericClassStringType::isSuperTypeOf(): a constant string naming no known class is only a maybe
+        let unknown_class_name = target.types.iter().all(|t| matches!(t, TAtomic::Scalar(TScalar::ClassLikeString(_))))
+            && subject.types.iter().any(|t| {
+                t.get_literal_string_value().is_some_and(|name| !context.codebase.class_like_exists(name))
+            });
+
+        if subject_is_contained && !unknown_class_name {
+            return if negated { otherwise_type } else { then_type };
+        }
+
         let target_int_or_float = if target.is_single() { target.effective_int_or_float() } else { None };
         let target_is_null = target.is_null();
         let are_parts_disjoint = subject.types.iter().all(|subject_part| {
@@ -752,16 +763,6 @@ where
 
         if are_disjoint {
             return if negated { then_type } else { otherwise_type };
-        }
-
-        // GenericClassStringType::isSuperTypeOf(): a constant string naming no known class is only a maybe
-        let unknown_class_name = target.types.iter().all(|t| matches!(t, TAtomic::Scalar(TScalar::ClassLikeString(_))))
-            && subject.types.iter().any(|t| {
-                t.get_literal_string_value().is_some_and(|name| !context.codebase.class_like_exists(name))
-            });
-
-        if subject_is_contained && !unknown_class_name {
-            return if negated { otherwise_type } else { then_type };
         }
 
         let parts: Vec<TAtomic> = subject

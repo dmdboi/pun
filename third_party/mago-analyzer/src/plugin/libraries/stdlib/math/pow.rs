@@ -5,6 +5,7 @@ use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::union::TUnion;
 
 use crate::expression::binary::arithmetic::benevolent_power;
+use crate::expression::binary::arithmetic::add_power_overflow_float;
 use crate::expression::binary::arithmetic::integer_power_result;
 use crate::plugin::context::InvocationInfo;
 use crate::plugin::context::ProviderContext;
@@ -50,7 +51,14 @@ impl FunctionReturnTypeProvider for PowProvider {
 
                         match literal {
                             Some(value) => result.push(TAtomic::Scalar(TScalar::literal_int(value))),
-                            None => result.extend(integer_power_result(*base, *exponent)),
+                            None => {
+                                let mut power = integer_power_result(*base, *exponent);
+                                if context.settings().strict_arithmetic {
+                                    add_power_overflow_float(&mut power);
+                                }
+
+                                result.extend(power);
+                            }
                         }
                     }
                     (

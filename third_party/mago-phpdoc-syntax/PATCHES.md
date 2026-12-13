@@ -1,15 +1,15 @@
-# Mago PHPDoc syntax 1.65.1: maintained patch
+# Mago PHPDoc syntax 1.66.2: maintained patch
 
 ## Source
 
-The library source and normalized manifest come from the published `mago-phpdoc-syntax` 1.65.1
-package (checksum `1264d3fab4b9d9acc801deb04f357fa44334e887b375f02d0fef9f2a7ffbff18`). Its
+The library source and normalized manifest come from the published `mago-phpdoc-syntax` 1.66.2
+package (checksum `71587054c39ce0fffc13e4564c9e987c7aa88b25be1803ea9f0474c11d6b5bdd`). Its
 `.cargo_vcs_info.json` identifies upstream revision
-[`899c0111`](https://github.com/carthage-software/mago/tree/899c01112212046842f3e83dc4503d1f1c068215/crates/phpdoc-syntax).
+[`08eaa50e`](https://github.com/carthage-software/mago/tree/08eaa50e7d0eb3432b49423aaf21840e40ee84db/crates/phpdoc-syntax).
 Both license files come from that revision. Registry bookkeeping, the package lockfile, and
 external tests are omitted, along with their manifest targets. The `indoc` development dependency
 remains because the upstream lexer unit tests use it. Sibling Mago dependencies stay pinned to
-`=1.65.1`. The root manifest patches this crate and excludes it from Pun's workspace members.
+`=1.66.2`. The root manifest patches this crate and excludes it from Pun's workspace members.
 
 ## Superseded by upstream 1.62.0
 
@@ -26,11 +26,9 @@ remains because the upstream lexer unit tests use it. Sibling Mago dependencies 
   "Decimal-integer string accessories"). `tests/decimal_string_producers.rs` and `tests/refined_isset_keys.rs` check
   this, as does the `levels` case `NonexistentOffsetInArrayDimFetchRuleTest::testUnsealedArrayShapes`.
 
-## A by-reference callable parameter without a name
+## Superseded by upstream 1.66.x
 
-`parser/internal/type/composite.rs`: an `&` followed by `=`, `,` or `)` ends the type as a by-reference marker, as one
-followed by a variable or `...` already did, instead of starting an intersection. PHPStan's lexer reads `&` as
-`TOKEN_REFERENCE` before any of these (`&(?=\s*+(?:[.,=)]|\$))`), so `\Closure(string, ?array<string, mixed>&=): bool`
-takes its second argument by reference. The intersection failed to parse, the closure type took no argument by
-reference, and a method that passed its own by-ref parameter on to it was reported as never assigning it
-(shipfastlabs/pun#265). `crates/pun-analyse/tests/closure_by_ref_parameters.rs` covers it against PHPStan 2.3.5.
+- "A by-reference callable parameter without a name": upstream's `parser/internal/type/composite.rs` now ends the
+  type at an `&` followed by `)`, `,` or `=`, so `\Closure(string, ?array<string, mixed>&=): bool` takes its second
+  argument by reference without Pun's patch. The file is upstream's.
+  `crates/pun-analyse/tests/closure_by_ref_parameters.rs` still covers it against PHPStan 2.3.5 (shipfastlabs/pun#265).

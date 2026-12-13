@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Variable;
 use mago_codex::ttype::add_union_type;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
@@ -133,7 +135,6 @@ impl FunctionReturnTypeProvider for ArrayMapProvider {
 
         let array_arg = invocation.get_argument(1, &[b"array"])?;
         let array_type = context.get_expression_type(array_arg)?;
-        let array = array_type.get_single_array()?;
 
         let resolve_for = |element: &TUnion| -> Option<TUnion> {
             context
@@ -141,7 +142,8 @@ impl FunctionReturnTypeProvider for ArrayMapProvider {
                 .cloned()
         };
 
-        match array {
+        let map_array = |array: &TArray| match array {
+            _ if array.is_empty() => Some(TAtomic::Array(array.clone())),
             TArray::Keyed(keyed) if keyed.has_known_items() => {
                 let known_items = keyed.get_known_items()?;
                 let new_items: KnownItems = known_items
@@ -157,7 +159,7 @@ impl FunctionReturnTypeProvider for ArrayMapProvider {
                     result = result.with_parameters(Arc::clone(key_type), Arc::new(resolve_for(value_type)?));
                 }
 
-                Some(wrap_atomic(TAtomic::Array(TArray::Keyed(result))))
+                Some(TAtomic::Array(TArray::Keyed(result)))
             }
             TArray::List(list) if list.known_elements.is_some() => {
                 let known_elements = list.known_elements.as_deref()?;
@@ -178,7 +180,7 @@ impl FunctionReturnTypeProvider for ArrayMapProvider {
                     non_empty: list.non_empty,
                 };
 
-                Some(wrap_atomic(TAtomic::Array(TArray::List(result))))
+                Some(TAtomic::Array(TArray::List(result)))
             }
             // Pun: ArrayMapFunctionReturnTypeExtension prices a callback whose return names its own templates
             // (`$basket->get(...)`, `@return Apple|TDefault`) with the array's value type, so an omitted
@@ -193,20 +195,31 @@ impl FunctionReturnTypeProvider for ArrayMapProvider {
                     TArray::List(list) if !list.element_type.is_never() => {
                         let mut result = TList::new(Arc::new(resolve_for(&list.element_type)?));
                         result.non_empty = list.non_empty;
-                        Some(wrap_atomic(TAtomic::Array(TArray::List(result))))
+                        Some(TAtomic::Array(TArray::List(result)))
                     }
                     TArray::Keyed(keyed) => {
                         let (key_type, value_type) = keyed.parameters.as_ref()?;
                         let result = TKeyedArray::new()
                             .with_parameters(Arc::clone(key_type), Arc::new(resolve_for(value_type)?))
                             .with_non_empty(keyed.is_non_empty());
-                        Some(wrap_atomic(TAtomic::Array(TArray::Keyed(result))))
+                        Some(TAtomic::Array(TArray::Keyed(result)))
                     }
                     TArray::List(_) => None,
                 }
             }
             _ => None,
-        }
+        };
+
+        let mapped = array_type
+            .types
+            .iter()
+            .map(|atomic| match atomic {
+                TAtomic::Array(array) => map_array(array),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+
+        Some(TUnion::from_vec(mapped))
     }
 }
 
@@ -218,9 +231,24 @@ fn zip_input_arrays(
     let codebase = context.codebase();
     let mut tuple_items: BTreeMap<usize, (bool, TUnion)> = BTreeMap::new();
     let mut any_input_non_empty = false;
+    let (mut first_variable, mut same_variable) = (None, true);
+    let (mut first_size, mut same_size) = (None, true);
 
     for offset in 0..argument_count - 1 {
-        let array_type = context.get_expression_type(invocation.get_argument(offset + 1, &[])?)?;
+        let argument = invocation.get_argument(offset + 1, &[])?;
+        let array_type = context.get_expression_type(argument)?;
+
+        let variable = match argument {
+            Expression::Variable(Variable::Direct(variable)) => Some(variable.name),
+            _ => None,
+        };
+        let size = exact_size(array_type);
+        if offset == 0 {
+            (first_variable, first_size) = (variable, size);
+        }
+        same_variable &= variable.is_some() && variable == first_variable;
+        same_size &= size.is_some() && size == first_size;
+
         let mut value_type: Option<TUnion> = None;
         let mut input_non_empty = true;
         for atomic in array_type.types.as_ref() {
@@ -237,7 +265,14 @@ fn zip_input_arrays(
         }
 
         any_input_non_empty |= input_non_empty;
-        tuple_items.insert(offset, (false, value_type?.as_nullable()));
+        tuple_items.insert(offset, (false, value_type?));
+    }
+
+    if !same_variable && !same_size {
+        tuple_items = tuple_items
+            .into_iter()
+            .map(|(offset, (optional, value_type))| (offset, (optional, value_type.as_nullable())))
+            .collect();
     }
 
     Some(wrap_atomic(TAtomic::Array(TArray::List(TList {
@@ -247,4 +282,25 @@ fn zip_input_arrays(
         known_count: None,
         non_empty: any_input_non_empty,
     }))))
+}
+
+fn exact_size(array_type: &TUnion) -> Option<usize> {
+    let [TAtomic::Array(array)] = array_type.types.as_ref() else {
+        return None;
+    };
+
+    match array {
+        _ if array.is_empty() => Some(0),
+        TArray::List(list) if list.element_type.is_never() => list
+            .known_elements
+            .as_ref()
+            .filter(|elements| elements.values().all(|(optional, _)| !optional))
+            .map(|elements| elements.len()),
+        TArray::Keyed(keyed) if keyed.parameters.is_none() => keyed
+            .known_items
+            .as_ref()
+            .filter(|items| items.values().all(|(optional, _)| !optional))
+            .map(|items| items.len()),
+        _ => None,
+    }
 }

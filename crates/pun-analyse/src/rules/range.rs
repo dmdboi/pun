@@ -17,7 +17,6 @@ use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::list::TList;
 use mago_codex::ttype::atomic::scalar::TScalar;
-use mago_codex::ttype::atomic::scalar::float::TFloat;
 use mago_codex::ttype::atomic::scalar::int::TInteger;
 use mago_codex::ttype::atomic::scalar::string::{TString, TStringCasing, TStringLiteral};
 use mago_codex::ttype::combiner::CombinerOptions;
@@ -127,8 +126,10 @@ fn constants(t: &TUnion) -> Vec<Scalar> {
             TAtomic::Scalar(TScalar::Integer(TInteger::Literal(value))) => {
                 out.push(Scalar::Int(*value));
             }
-            TAtomic::Scalar(TScalar::Float(TFloat::Literal(value))) => {
-                out.push(Scalar::Float(value.0));
+            TAtomic::Scalar(TScalar::Float(float))
+                if let Some(value) = float.get_literal_value() =>
+            {
+                out.push(Scalar::Float(value));
             }
             TAtomic::Scalar(TScalar::String(TString {
                 literal: Some(TStringLiteral::Value(value)),
@@ -193,8 +194,10 @@ fn long(start: &Scalar, end: &Scalar, step: &Scalar, step_type: &TUnion) -> TUni
             TAtomic::Scalar(TScalar::Integer(TInteger::Literal(value))) => {
                 generalized(&Scalar::Int(*value))
             }
-            TAtomic::Scalar(TScalar::Float(TFloat::Literal(value))) => {
-                generalized(&Scalar::Float(value.0))
+            TAtomic::Scalar(TScalar::Float(float))
+                if let Some(value) = float.get_literal_value() =>
+            {
+                generalized(&Scalar::Float(value))
             }
             other => other.clone(),
         });

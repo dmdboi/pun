@@ -769,6 +769,7 @@ fn signature_worker() -> PluginRegistry {
     let external = ExternalAnalyzer::initialize(
         [Arc::new(pool)],
         mago_php_version::PHPVersion::PHP85,
+        false,
         &[],
         false,
     )

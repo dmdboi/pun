@@ -1409,15 +1409,15 @@ impl BuiltinFunctions {
                             .collect()
                     }
                 };
-                if items.iter().any(|(_, (optional, _))| *optional) {
-                    return None;
+                // Optional items take the general slice below, not Mago's stub
+                if !items.iter().any(|(_, (optional, _))| *optional) {
+                    let items = Self::slice_known(&items, offset, length, preserve)?;
+                    return Some(TAtomic::Array(TArray::Keyed(TKeyedArray {
+                        non_empty: !items.is_empty(),
+                        known_items: Some(Arc::new(items.into_iter().collect())),
+                        ..TKeyedArray::default()
+                    })));
                 }
-                let items = Self::slice_known(&items, offset, length, preserve)?;
-                return Some(TAtomic::Array(TArray::Keyed(TKeyedArray {
-                    non_empty: !items.is_empty(),
-                    known_items: Some(Arc::new(items.into_iter().collect())),
-                    ..TKeyedArray::default()
-                })));
             }
         }
         let (keys, values) = get_array_parameters(array, codebase);

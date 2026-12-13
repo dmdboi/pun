@@ -418,13 +418,25 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
         if !scope.is_empty() || !function.flags.is_built_in() {
             continue;
         }
-        let Some(declared) = function
+        let Some(mut declared) = function
             .return_type_metadata
             .as_ref()
             .or(function.return_type_declaration_metadata.as_ref())
         else {
             continue;
         };
+        // A docblock of only arrays and `false`, without templates, refines the native type, which decides: Mago
+        // 1.66's `dns_get_record()` documents `list<array<string, mixed>>|false` over a native `array|false`.
+        if let Some(native) = function.return_type_declaration_metadata.as_ref()
+            && !declared.type_union.has_template_types()
+            && declared
+                .type_union
+                .types
+                .iter()
+                .all(|atomic| atomic.is_array() || atomic.is_false())
+        {
+            declared = native;
+        }
         // A plain `array`, or `array|false` (`dns_get_record()`, `file()`), takes PHPStan's arrays, with the same
         // `false` when the stub has it.
         let (array, falsable) = match declared.type_union.types.as_ref() {

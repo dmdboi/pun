@@ -95,6 +95,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
             if_body_context: mut if_block_context,
             post_if_context: post_if_block_context,
             assigned_in_conditional_variable_ids,
+            pre_condition_locals,
             ..
         } = if_conditional_scope;
         let pre_if_body_locals = if_block_context.locals.clone();
@@ -280,6 +281,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
             context,
             &mut if_scope,
             &assigned_in_conditional_variable_ids,
+            &pre_condition_locals,
             if_block_context,
             block_context,
             artifacts,
@@ -409,6 +411,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
             block_context.clauses = else_block_context.clauses;
             block_context.stable_method_call_assertions.clone_from(&else_block_context.stable_method_call_assertions);
             for (variable_id, variable_type) in else_block_context.locals {
+                if else_block_context.possibly_undefined_variable_ids.contains(&variable_id) {
+                    block_context.possibly_undefined_variable_ids.insert(variable_id);
+                }
+
                 block_context.locals.insert(variable_id, variable_type);
             }
 
@@ -543,6 +549,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
 
         for variable_id in &if_scope.removed_variables {
             block_context.locals.remove(variable_id);
+            block_context.remove_variable_from_conflicting_clauses(context, *variable_id, None);
         }
 
         let unset_variables = if_scope.unset_variables.unwrap_or_default();
@@ -606,6 +613,7 @@ fn analyze_if_statement_block<'ctx, 'arena, A>(
     context: &mut Context<'ctx, 'arena, A>,
     if_scope: &mut IfScope<'ctx>,
     assigned_in_conditional_variable_ids: &WordMap<u32>,
+    pre_condition_locals: &WordMap<Rc<TUnion>>,
     mut if_block_context: BlockContext<'ctx>,
     outer_block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
@@ -779,6 +787,7 @@ where
                 outer_block_context,
                 if_statement.condition,
                 assigned_in_conditional_variable_ids,
+                pre_condition_locals,
             )?;
         }
     }
@@ -852,6 +861,17 @@ where
     let mut else_if_block_context = if_conditional_scope.if_body_context;
     let mut conditionally_referenced_variable_ids = if_conditional_scope.conditionally_referenced_variable_ids;
     let assigned_in_conditional_variable_ids = if_conditional_scope.assigned_in_conditional_variable_ids;
+
+    let post_condition_context = if_conditional_scope.post_if_context;
+    for variable_id in &post_condition_context.possibly_undefined_variable_ids {
+        if !else_block_context.locals.contains_key(variable_id)
+            && let Some(variable_type) = post_condition_context.locals.get(variable_id)
+        {
+            else_block_context.locals.insert(*variable_id, Rc::clone(variable_type));
+            else_block_context.possibly_undefined_variable_ids.insert(*variable_id);
+            if_scope.possibly_defined_variable_types.entry(*variable_id).or_insert_with(|| Rc::clone(variable_type));
+        }
+    }
 
     let mut mixed_variables = vec![];
     for (variable_id, variable_type) in &else_if_block_context.locals {
@@ -1093,6 +1113,8 @@ where
                 .any(|variable_id| assigned_in_conditional_variable_ids.contains_key(variable_id))
         });
     }
+
+    extract_function_constant_existence(else_if_clause.0, artifacts, &mut else_if_block_context, false);
 
     let old_else_if_locals = else_if_block_context.locals.clone();
     let pre_assigned_variable_ids = std::mem::take(&mut else_if_block_context.assigned_variable_ids);
@@ -1343,8 +1365,8 @@ where
     }
 
     // Check if any variable has become `never` after reconciliation, indicating the else clause is unreachable
-    let is_unreachable =
-        else_types.keys().any(|var_id| else_block_context.locals.get(var_id).is_some_and(|t| t.is_never()));
+    let is_unreachable = if_scope.else_is_unreachable
+        || else_types.keys().any(|var_id| else_block_context.locals.get(var_id).is_some_and(|t| t.is_never()));
 
     if is_unreachable {
         if_scope.reasonable_clauses.clear();
@@ -1472,6 +1494,7 @@ fn add_conditionally_assigned_variables_to_context<'ctx, 'arena, A>(
     post_if_block_context: &mut BlockContext<'ctx>,
     condition: &Expression<'arena>,
     assigned_in_conditional_variable_ids: &WordMap<u32>,
+    pre_condition_locals: &WordMap<Rc<TUnion>>,
 ) -> Result<(), AnalysisError>
 where
     A: Arena,
@@ -1480,12 +1503,24 @@ where
         return Ok(());
     }
 
+    for variable_id in assigned_in_conditional_variable_ids.keys() {
+        match pre_condition_locals.get(variable_id) {
+            Some(variable_type) => {
+                post_leaving_if_block_context.locals.insert(*variable_id, Rc::clone(variable_type));
+            }
+            None => {
+                post_leaving_if_block_context.locals.remove(variable_id);
+            }
+        }
+    }
+
     artifacts.begin_expression_type_checkpoint();
     // Pun: the replay shares the condition's spans; the condition's own operand scopes must survive it
     let condition_span = condition.span();
     let within = move |(start, end): &(u32, u32)| *start >= condition_span.start.offset && *end <= condition_span.end.offset;
     let condition_scopes: Vec<_> =
         artifacts.boolean_expression_scopes.iter().filter(|(key, _)| within(key)).map(|(key, scopes)| (*key, scopes.clone())).collect();
+    let pending_readonly_writes = artifacts.pending_readonly_property_writes.len();
     let expressions = get_definitely_evaluated_ored_expressions(condition);
 
     // The condition was analysed where it stands; this replay only carries its assignments past the `if`, so
@@ -1510,6 +1545,7 @@ where
     artifacts.boolean_expression_scopes.retain(|key, _| !within(key));
     artifacts.boolean_expression_scopes.extend(condition_scopes);
 
+    artifacts.pending_readonly_property_writes.truncate(pending_readonly_writes);
     artifacts.finish_expression_type_checkpoint(if result.is_ok() {
         CheckpointAction::Rollback
     } else {
@@ -1747,11 +1783,8 @@ fn retain_unchanged_branch_clauses(
 fn get_definitely_evaluated_ored_expressions<'ast, 'arena>(
     expression: &'ast Expression<'arena>,
 ) -> Vec<&'ast Expression<'arena>> {
-    if let Expression::Binary(Binary {
-        lhs,
-        operator: BinaryOperator::Or(_) | BinaryOperator::LowOr(_) | BinaryOperator::LowXor(_),
-        rhs,
-    }) = expression
+    if let Expression::Binary(Binary { lhs, operator: BinaryOperator::Or(_) | BinaryOperator::LowOr(_), rhs }) =
+        expression
     {
         return get_definitely_evaluated_ored_expressions(lhs)
             .into_iter()
@@ -1967,6 +2000,7 @@ mod tests {
             IssueCode::RedundantComparison, // `$a > $b` is always false
             IssueCode::RedundantCondition, // `if ($a < $b)` is always executed
             IssueCode::RedundantComparison, // `$a < $b` is always true
+            IssueCode::UnreachableElseClause, // so the `else` never runs
         ],
     }
 
