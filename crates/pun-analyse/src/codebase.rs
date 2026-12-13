@@ -10,6 +10,7 @@ use mago_analyzer::Analyzer;
 use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
+use mago_codex::assertion::Assertion;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::class_like_constant::ClassLikeConstantMetadata;
@@ -26,6 +27,7 @@ use mago_codex::scanner::scan_program;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::scalar::TScalar;
+use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::get_empty;
 use mago_codex::ttype::get_error;
 use mago_codex::ttype::get_false;
@@ -500,6 +502,24 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
             .get_mut(&(mago_word::empty_word(), mago_word::word(name)))
         {
             function.if_true_assertions.clear();
+        }
+    }
+    // Mago's stubs narrow `enum_exists()`'s argument to `enum-string` when true; PHPStan's
+    // ClassExistsFunctionTypeSpecifyingExtension narrows it to `class-string<UnitEnum>`, which `is_a()` then
+    // intersects to `class-string<Translatable&UnitEnum>` in either order.
+    if let Some(function) = metadata
+        .function_likes
+        .get_mut(&(mago_word::empty_word(), mago_word::word("enum_exists")))
+    {
+        let unit_enum = TAtomic::Scalar(TScalar::ClassLikeString(
+            TClassLikeString::class_string_of_type(
+                get_named_object(mago_word::word("UnitEnum"), None).get_single_owned(),
+            ),
+        ));
+        for assertion in function.if_true_assertions.values_mut().flatten() {
+            if let Assertion::IsIdentical(atomic) = assertion {
+                *atomic = unit_enum.clone();
+            }
         }
     }
     // Mago's stubs type `getallheaders()` and `apache_request_headers()` as `array<string, string>|false`, where

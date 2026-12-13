@@ -103,6 +103,7 @@ mod dynamic_callable_references;
 mod dynamic_methods;
 mod empty_array_identity;
 mod empty_generic_arguments;
+mod enum_exists_narrowing;
 mod error_marker;
 mod exception_codes;
 mod explicit_mixed_producers;
