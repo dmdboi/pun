@@ -184,6 +184,9 @@
 //! config. Type/PunCollectInferFromUsageTest.json (`collect()` and `collect([])` left to the helper's templates when
 //! `featureToggles.unresolvedTemplateArguments` turns CollectExtension's inferFromUsage on,
 //! root/tests/Type/data/config-infer-from-usage.neon) has its assertions and errors from the same run.
+//! Type/PunPsr0FeatureMacrosTest.json (a scheduling Event macro registered by a feature class the provider of
+//! root/vendor/pun/vendor-psr0-features lists, a package autoloaded with `psr-0` as sentry/sentry-laravel is) has its
+//! assertions and error from PHPStan 2.4.0 with Larastan 3.16.0 at level 8 in a Laravel 13.46.0 app.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

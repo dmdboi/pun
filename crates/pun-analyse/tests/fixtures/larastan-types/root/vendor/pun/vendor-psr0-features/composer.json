@@ -1,0 +1,15 @@
+{
+    "name": "pun/vendor-psr0-features",
+    "autoload": {
+        "psr-0": {
+            "PunVendorPsr0Features\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "PunVendorPsr0Features\\FeaturesServiceProvider"
+            ]
+        }
+    }
+}

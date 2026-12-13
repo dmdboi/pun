@@ -1,0 +1,26 @@
+{
+    "test": "Type/PunPsr0FeatureMacrosTest",
+    "configs": [
+        "tests/Type/data/config-with-migrations.neon"
+    ],
+    "cases": [
+        {
+            "file": "tests/Type/data/pun-psr0-feature-macros.php",
+            "declares": [
+                "punpsr0featuremacros\\schedule"
+            ],
+            "asserts": [
+                13,
+                14
+            ],
+            "errors": [
+                {
+                    "line": 15,
+                    "identifier": "method.notFound",
+                    "message": "Call to an undefined method Illuminate\\Console\\Scheduling\\Event::punMissing().",
+                    "tip": null
+                }
+            ]
+        }
+    ]
+}

@@ -62,14 +62,16 @@ pub(crate) fn discovered_providers(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for package in packages.into_iter().flatten() {
         let providers = package["extra"]["laravel"]["providers"].as_array();
-        let (Some(path), Some(psr4)) = (
-            package["install-path"].as_str(),
-            package["autoload"]["psr-4"].as_object(),
-        ) else {
+        let Some(path) = package["install-path"].as_str() else {
             continue;
         };
         for provider in providers.into_iter().flatten().filter_map(|p| p.as_str()) {
-            files.extend(psr4_files(psr4, &composer.join(path), provider));
+            // sentry/sentry-laravel autoloads its provider with `psr-0`
+            for (kind, psr0) in [("psr-4", false), ("psr-0", true)] {
+                if let Some(map) = package["autoload"][kind].as_object() {
+                    files.extend(autoload_files(map, &composer.join(path), provider, psr0));
+                }
+            }
         }
     }
     files
@@ -81,11 +83,24 @@ pub(crate) fn psr4_files(
     base: &Path,
     class: &str,
 ) -> Vec<PathBuf> {
+    autoload_files(psr4, base, class, false)
+}
+
+/// The files a composer.json `psr-4` or `psr-0` map, relative to `base`, autoloads `class` from
+/// (ClassLoader::findFileWithExtension(): a `psr-0` path keeps the prefix).
+fn autoload_files(
+    map: &serde_json::Map<String, serde_json::Value>,
+    base: &Path,
+    class: &str,
+    psr0: bool,
+) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for (prefix, directories) in psr4 {
-        let Some(rest) = class.trim_start_matches('\\').strip_prefix(prefix.as_str()) else {
+    let class = class.trim_start_matches('\\');
+    for (prefix, directories) in map {
+        let Some(rest) = class.strip_prefix(prefix.as_str()) else {
             continue;
         };
+        let rest = if psr0 { class } else { rest };
         let directories = match directories {
             serde_json::Value::String(directory) => vec![directory.as_str()],
             other => other
