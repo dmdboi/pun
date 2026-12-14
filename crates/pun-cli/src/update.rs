@@ -575,12 +575,14 @@ fn resolve(project: &Project, plan: &Plan, a: &InstallArgs) -> Result<Resolved> 
                 .insert("config".into(), Value::Object(merged));
         }
     }
-    let repositories = repos::open(
+    let kept = (project.lock.as_ref()).filter(|_| !plan.allow_list.is_empty());
+    let repositories = repos::open_keeping(
         &project.root,
         &project.manifest,
         global.as_ref().and_then(|g| g.get("repositories")),
         &fetcher,
         &env,
+        kept,
     )?;
     let resolved = resolver::resolve(
         &manifest,

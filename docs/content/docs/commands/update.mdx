@@ -43,6 +43,7 @@ Update also takes every [`pun install`](/docs/commands/install#options) option.
 ## What happens
 
 - Reads Packagist and the `composer`, `package` and `path` repositories in `composer.json`.
+- Doesn't read `vcs`, `git` or `github` repositories yet. An update that names packages (`pun update vendor/a`, `pun require`, `pun remove`) keeps the packages locked from such a repository at their locked version, and fails only if it would change one. A full update fails.
 - Picks the newest versions that fit `composer.json` and this PHP.
 - Writes `composer.lock`, then runs `pun install`. A lock whose content doesn't change is not written again.
 - With `config.bump-after-update` (`true`, `"dev"` or `"no-dev"`), raises the requirements of the packages it installed or updated to their new versions in `composer.json`, as `composer bump` does.
