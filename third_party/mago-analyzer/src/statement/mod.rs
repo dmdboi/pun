@@ -76,6 +76,9 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
         A: Arena,
     {
         crate::native::before_statement(self, block_context);
+        if !context.settings.multi_expression_clauses {
+            block_context.clauses.retain(|clause| clause.possibilities.len() < 2);
+        }
         let last_statement_span = context.statement_span;
         context.statement_span = self.span();
         artifacts.record_variable_definedness(Node::Statement(self), block_context);

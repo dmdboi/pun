@@ -83,6 +83,12 @@ pub struct Settings {
     /// `true`.
     pub mixin_receiver_binding: bool,
 
+    /// Keep context clauses over more than one expression across statements, where a later condition resolves them
+    /// (`if ($a !== [] || $b !== null) { if ($a === []) { … } }` makes `$b` non-null). They are PHPStan's conditional
+    /// expression holders, which narrow only the PHPDoc scope, so a run that reads PHPStan's native scope turns this
+    /// off. Defaults to `true`.
+    pub multi_expression_clauses: bool,
+
     /// PHPStan's bleeding-edge `featureToggles.unresolvedTemplateArguments`: the pass of the two-pass walk of
     /// function-like bodies (see [`crate::template_arguments`]). Defaults to `Off`.
     pub template_arguments: crate::template_arguments::TemplateArgumentMode,
@@ -508,6 +514,7 @@ impl Settings {
             trait_context_class: None,
             phpdoc_union_resolver: None,
             mixin_receiver_binding: true,
+            multi_expression_clauses: true,
             template_arguments: crate::template_arguments::TemplateArgumentMode::Off,
             static_variables_from_usages: false,
             find_unused_expressions: true,

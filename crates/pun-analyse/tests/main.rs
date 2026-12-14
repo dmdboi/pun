@@ -96,6 +96,7 @@ mod declaration_purity;
 mod definite_array_intersections;
 mod destructuring_assignment_scopes;
 mod disallowed_calls;
+mod disjunction_holders;
 mod dispatch_contracts;
 mod duplicate_array_keys;
 mod duplicate_functions;

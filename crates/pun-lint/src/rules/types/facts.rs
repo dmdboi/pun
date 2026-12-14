@@ -832,8 +832,11 @@ impl Facts {
             &names,
             &self.codebase,
             &PLUGINS,
+            // PHPStan applies conditional expression holders to the PHPDoc scope only
+            // (`MutatingScope::processConditionalExpressionsAfterSpecifying()`).
             Settings {
                 analyze_dead_code: self.dead_code,
+                multi_expression_clauses: false,
                 ..settings(self.version)
             },
         );

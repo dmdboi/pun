@@ -5365,3 +5365,16 @@ so the native locals end after it as before.
 
 `crates/pun-analyse/tests/dead_code.rs` (`comparisons_calls_and_flow_read_native_types_when_phpdoc_types_are_not_certain`)
 covers it, with a receiver typed by a `@return` tag as the control, against PHPStan 2.3.5.
+
+## A run without multi-expression clauses
+
+`settings.rs` adds `multi_expression_clauses` (default `true`). `statement/mod.rs` drops every context clause that
+names more than one expression before each statement when it is `false`. Such a clause, like
+`$clauses !== [] || $elseBody !== null`, is Mago's form of PHPStan's conditional expression holders: a later
+`$clauses === []` resolves it to `$elseBody !== null`. PHPStan applies those holders to the PHPDoc scope only
+(`MutatingScope::processConditionalExpressionsAfterSpecifying()`), so after that `else` it dumps `array` for `dumpType()`
+and `array|null` for `dumpNativeType()`. pun-lint reads its native facts from an analysis of the source with blanked
+docblocks, which sets the flag `false`; `pun analyse` keeps the default.
+`crates/pun-lint/tests/rector/RecastingRemovalRector/Oracle/disjunction_native_scope.php.inc` covers it against
+Rector 2.9.2, with a direct guard and an early return on `||` as the controls.
+`crates/pun-analyse/tests/disjunction_holders.rs` checks the PHPDoc scope against PHPStan 2.3.5.
