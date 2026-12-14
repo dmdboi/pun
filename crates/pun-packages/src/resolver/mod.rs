@@ -499,14 +499,16 @@ mod tests {
         let manifest = serde_json::from_value(manifest).unwrap();
         let fetcher = Fetcher::new(None, Auth::default(), false);
         let root = std::path::Path::new(".");
-        let repositories = repos::open(root, &manifest, None, &fetcher, env).unwrap();
+        let lock = lock.map(|l| Lock::from_composer_lock(&l.to_string()).unwrap());
+        let kept = lock.as_ref().filter(|_| !options.allow_list.is_empty());
+        let repositories = repos::open_keeping(root, &manifest, None, &fetcher, env, kept)
+            .map_err(|e| e.to_string())?;
         let platform = ["php", "ext-json"].map(|n| {
             json!({"name": n, "version": "8.5.12"})
                 .as_object()
                 .unwrap()
                 .clone()
         });
-        let lock = lock.map(|l| Lock::from_composer_lock(&l.to_string()).unwrap());
         let resolved = resolve(
             &manifest,
             platform.to_vec(),
@@ -680,6 +682,64 @@ mod tests {
         assert_eq!(
             update(m, None, &Options::default()).unwrap_err(),
             "no solution"
+        );
+    }
+
+    /// A partial update keeps a package from a vcs repository Pun can't read at its locked version, as Composer
+    /// keeps it (checked against Composer 2.11.2 with a local git repository that has a newer tag), and fails only
+    /// when the update would change it.
+    #[test]
+    fn keeps_unread_vcs_packages_on_partial_updates() {
+        let m = |vcs: &str| {
+            json!({"require": {"v/v": "^1.0", "b/b": "^1.0"}, "repositories": [
+                {"type": "vcs", "url": vcs},
+                {"type": "package", "package": [{"name": "b/b", "version": "1.0.0"}, {"name": "b/b", "version": "1.1.0"}]},
+                {"packagist.org": false}]})
+        };
+        let lock = |source: &str| {
+            json!({"content-hash": "x", "packages-dev": [], "packages": [
+                {"name": "b/b", "version": "1.0.0", "type": "library"},
+                {"name": "v/v", "version": "1.0.0", "type": "library",
+                 "source": {"type": "git", "url": source, "reference": "abc"}}
+            ]})
+        };
+        let only = |name: &str| Options {
+            allow_list: vec![name.into()],
+            ..Options::default()
+        };
+        let url = "https://git.test/v.git";
+        for vcs in [url, "https://git.test/V/", "https://git.test/v"] {
+            assert_eq!(
+                update(m(vcs), Some(lock(url)), &only("b/b")).unwrap()[0],
+                json!([["b/b", "1.1.0"], ["v/v", "1.0.0"]]),
+                "{vcs}"
+            );
+        }
+        let dist_only = json!({"content-hash": "x", "packages-dev": [], "packages": [
+            {"name": "b/b", "version": "1.0.0", "type": "library"},
+            {"name": "v/v", "version": "1.0.0", "type": "library", "dist": {"type": "zip", "url": url, "reference": "abc"}}
+        ]});
+        assert_eq!(
+            update(m(url), Some(dist_only), &only("b/b")).unwrap()[0],
+            json!([["b/b", "1.1.0"], ["v/v", "1.0.0"]])
+        );
+        assert_eq!(
+            update(m(url), Some(lock(url)), &only("v/v")).unwrap_err(),
+            "Pun does not read vcs repositories yet (https://git.test/v.git), so it can't update v/v; keep v/v out of the update, or publish it to a Composer repository"
+        );
+        let unread = "Pun does not read vcs repositories yet (https://git.test/v.git); publish the package to a Composer repository, or use a path repository";
+        assert_eq!(
+            update(m(url), Some(lock(url)), &Options::default()).unwrap_err(),
+            unread
+        );
+        assert_eq!(
+            update(
+                m(url),
+                Some(lock("https://git.test/other.git")),
+                &only("b/b")
+            )
+            .unwrap_err(),
+            unread
         );
     }
 

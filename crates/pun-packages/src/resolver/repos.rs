@@ -1,9 +1,13 @@
 use super::composer_repo::{ComposerRepository, PACKAGIST};
-use super::pool::{ArrayRepository, Repository, filtered};
+use super::filters::{Advisory, ListEntry};
+use super::package::Package;
+use super::pool::{ArrayRepository, Found, Loaded, Repository, Stabilities, filtered};
 use crate::Env;
+use crate::constraint::Constraint;
 use crate::error::{Context, Result, bail};
 use crate::fetch::Fetcher;
 use crate::installed::{git_version, root_version};
+use crate::lock::{Lock, LockedPackage};
 use crate::php::{Key, serialize, sha1};
 use pcre2::bytes::Regex;
 use serde_json::{Map, Value};
@@ -121,6 +125,20 @@ pub fn open<'a>(
     fetcher: &'a Fetcher,
     env: Env,
 ) -> Result<Vec<Box<dyn Repository + 'a>>> {
+    open_keeping(root, manifest, global, fetcher, env, None)
+}
+
+/// The repositories of a partial update, which keeps every package it doesn't name at its locked version: a vcs
+/// repository Pun can't read yet serves nothing, and fails only when the update asks it for a package the lock got
+/// from it.
+pub fn open_keeping<'a>(
+    root: &Path,
+    manifest: &Map<String, Value>,
+    global: Option<&Value>,
+    fetcher: &'a Fetcher,
+    env: Env,
+    kept: Option<&Lock>,
+) -> Result<Vec<Box<dyn Repository + 'a>>> {
     let mut sources = vec![];
     sources.extend(global);
     sources.extend(manifest.get("repositories"));
@@ -140,18 +158,88 @@ pub fn open<'a>(
                 Box::new(ArrayRepository::of(packages))
             }
             "vcs" | "git" | "github" | "gitlab" | "bitbucket" | "git-bitbucket" | "svn"
-            | "fossil" | "perforce" | "hg" | "artifact" | "pear" => bail!(
-                "Pun does not read {kind} repositories yet ({}); publish the package to a Composer repository, or use a path repository",
-                config
+            | "fossil" | "perforce" | "hg" | "artifact" | "pear" => {
+                let shown = config
                     .get("url")
                     .and_then(Value::as_str)
-                    .map_or_else(|| kind.to_string(), crate::fetch::redact)
-            ),
+                    .map_or_else(|| kind.to_string(), crate::fetch::redact);
+                let names = (kept.zip(config.get("url").and_then(Value::as_str)))
+                    .map_or_else(Vec::new, |(lock, url)| locked_from(lock, url));
+                if names.is_empty() {
+                    bail!(
+                        "Pun does not read {kind} repositories yet ({shown}); publish the package to a Composer repository, or use a path repository"
+                    );
+                }
+                Box::new(UnreadRepository {
+                    kind: kind.to_string(),
+                    url: shown,
+                    names,
+                })
+            }
             other => bail!("Repository type is not registered: {other}"),
         };
         out.push(filtered(repo, &config)?);
     }
     Ok(out)
+}
+
+/// The names of the locked packages whose source or dist is `url`, the packages a vcs repository at `url` gave.
+fn locked_from(lock: &Lock, url: &str) -> Vec<String> {
+    let normal = |u: &str| {
+        let u = u.trim_end_matches('/');
+        u.strip_suffix(".git").unwrap_or(u).to_ascii_lowercase()
+    };
+    let url = normal(url);
+    let from = |data: &Map<String, Value>, key: &str| {
+        (data
+            .get(key)
+            .and_then(|s| s.get("url"))
+            .and_then(Value::as_str))
+        .is_some_and(|u| normal(u) == url)
+    };
+    (lock.all())
+        .filter(|p| from(&p.0, "source") || from(&p.0, "dist"))
+        .map(LockedPackage::name)
+        .collect()
+}
+
+/// A vcs repository Pun can't read yet, kept by a partial update: the packages the lock got from it stay locked,
+/// so the pool never asks for them unless the update changes one.
+struct UnreadRepository {
+    kind: String,
+    url: String,
+    names: Vec<String>,
+}
+
+impl Repository for UnreadRepository {
+    fn load(
+        &mut self,
+        _index: usize,
+        _arena: &mut Vec<Package>,
+        batch: &[(String, Constraint)],
+        _stabilities: &Stabilities,
+        _loaded: &Loaded,
+    ) -> Result<Found> {
+        if let Some((name, _)) = batch.iter().find(|(name, _)| self.names.contains(name)) {
+            bail!(
+                "Pun does not read {} repositories yet ({}), so it can't update {name}; keep {name} out of the update, or publish it to a Composer repository",
+                self.kind,
+                self.url
+            );
+        }
+        Ok(Found {
+            names: vec![],
+            packages: vec![],
+        })
+    }
+
+    fn advisories(&mut self, _names: &[String]) -> Result<Vec<Advisory>> {
+        Ok(vec![])
+    }
+
+    fn list_entries(&mut self, _names: &[String]) -> Result<Vec<ListEntry>> {
+        Ok(vec![])
+    }
 }
 
 fn expand_path(path: &str, env: Env) -> String {
@@ -776,6 +864,32 @@ mod tests {
                 message
             );
         }
+    }
+
+    /// A kept vcs repository has no advisories and lists nothing, so `audit` and `show` skip it.
+    #[test]
+    fn keeps_unread_vcs_repositories_quiet() {
+        let fetcher = Fetcher::new(None, crate::fetch::Auth::default(), false);
+        let manifest = json!({"repositories": [{"type": "vcs", "url": "https://git.test/v"}, {"packagist.org": false}]});
+        let lock = Lock::from_composer_lock(
+            &json!({"content-hash": "x", "packages-dev": [], "packages": [{"name": "v/v", "version": "1.0.0",
+                "source": {"type": "git", "url": "https://git.test/v", "reference": "abc"}}]})
+            .to_string(),
+        )
+        .unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut opened = open_keeping(
+            root,
+            manifest.as_object().unwrap(),
+            None,
+            &fetcher,
+            &|_| None,
+            Some(&lock),
+        )
+        .unwrap();
+        let names = vec!["v/v".to_string()];
+        assert!(opened[0].advisories(&names).unwrap().is_empty());
+        assert!(opened[0].list_entries(&names).unwrap().is_empty());
     }
 
     #[test]
