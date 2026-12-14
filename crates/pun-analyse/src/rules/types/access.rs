@@ -66,10 +66,17 @@ impl<'a> Checker<'a, '_> {
         let xml = std::iter::once(&k.name)
             .chain(k.all_parent_classes.iter())
             .any(|n| n.as_bytes().eq_ignore_ascii_case(b"SimpleXMLElement"));
+        // A mixin of classes (`@mixin Model&Authenticatable` too) answers through hasInstanceProperty(); any other
+        // mixin (`@mixin T`) is not resolved, so it has every property.
+        let resolved = |t: &Type| match t {
+            Type::Object(..) => true,
+            Type::Intersection(ts) => ts.iter().all(|t| matches!(t, Type::Object(..))),
+            _ => false,
+        };
         let extended = || {
             self.mixins(k)
                 .iter()
-                .any(|t| !matches!(t, Type::Object(..)) || self.mixin_has_property(t, property))
+                .any(|t| !resolved(t) || self.mixin_has_property(t, property))
                 || xml
                 || self
                     .required(k)

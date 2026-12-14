@@ -141,6 +141,304 @@ fn self_aliased_contract() {
     );
 }
 
+/// The auth model's `@mixin` names an auth contract it implements (spatie's HasOneTimePasswords carries
+/// `@mixin Model&Authenticatable`), and AuthsMethodsExtension finds the contract's methods on the auth model again. A
+/// method nobody declares used to go round that loop until the stack overflowed: MixinMethodsClassReflectionExtension
+/// skips a mixin it is already looking the method up on, so PHPStan reports it as undefined. The intersection mixin
+/// is no wildcard for properties either. A plain class with the same mixin still finds the contract's method and the
+/// model's property through it. src/ is the same as in a Laravel 12.77.0 app with PHPStan 2.3.5, Larastan 3.15.0 and
+/// `App\Models\User` as the auth model, whose errors at level 7 these are.
+#[test]
+fn auth_model_mixing_in_its_contract() {
+    let root = std::env::temp_dir().join(format!("pun-auth-mixin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let framework = root.join("vendor/laravel/framework/src/Illuminate/Foundation");
+    for dir in [
+        framework.clone(),
+        root.join("config"),
+        root.join("src/Models"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let write = |path: &str, contents: &str| std::fs::write(root.join(path), contents).unwrap();
+    std::fs::write(
+        framework.join("Application.php"),
+        "<?php\n\nnamespace Illuminate\\Foundation;\n\nclass Application\n{\n    const VERSION = '12.77.0';\n}\n",
+    )
+    .unwrap();
+    write(
+        "config/auth.php",
+        r"<?php
+
+return [
+    'defaults' => ['guard' => 'web'],
+    'guards' => ['web' => ['driver' => 'session', 'provider' => 'users']],
+    'providers' => ['users' => ['driver' => 'eloquent', 'model' => App\Models\User::class]],
+];
+",
+    );
+    write(
+        "laravel.php",
+        r"<?php
+
+namespace Illuminate\Contracts\Auth {
+    interface Authenticatable
+    {
+        /** @return string */
+        public function getAuthIdentifierName();
+    }
+
+    interface CanResetPassword
+    {
+        /** @return string */
+        public function getEmailForPasswordReset();
+    }
+}
+
+namespace Illuminate\Contracts\Auth\Access {
+    interface Authorizable
+    {
+        /** @return bool */
+        public function can($abilities, $arguments = []);
+    }
+}
+
+namespace Illuminate\Database\Eloquent {
+    /** @template TModel of Model */
+    class Builder
+    {
+    }
+
+    abstract class Model
+    {
+        /** @var bool */
+        public $exists = false;
+
+        public function __get($key)
+        {
+        }
+
+        public function __call($method, $parameters)
+        {
+        }
+
+        public static function __callStatic($method, $parameters)
+        {
+        }
+    }
+}
+
+namespace Illuminate\Foundation\Auth {
+    class User extends \Illuminate\Database\Eloquent\Model implements
+        \Illuminate\Contracts\Auth\Authenticatable,
+        \Illuminate\Contracts\Auth\Access\Authorizable,
+        \Illuminate\Contracts\Auth\CanResetPassword
+    {
+        public function getAuthIdentifierName()
+        {
+            return 'id';
+        }
+
+        public function getEmailForPasswordReset()
+        {
+            return '';
+        }
+
+        public function can($abilities, $arguments = [])
+        {
+            return true;
+        }
+    }
+}
+",
+    );
+    write(
+        "src/Models/User.php",
+        r"<?php
+
+namespace App\Models;
+
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Auth\User as Base;
+
+/** @mixin Model&Authenticatable */
+class User extends Base
+{
+}
+",
+    );
+    write(
+        "src/Models/Single.php",
+        r"<?php
+
+namespace App\Models;
+
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Foundation\Auth\User as Base;
+
+/** @mixin Authenticatable */
+class Single extends Base
+{
+}
+",
+    );
+    write(
+        "src/Models/Plain.php",
+        r"<?php
+
+namespace App\Models;
+
+use Illuminate\Foundation\Auth\User as Base;
+
+class Plain extends Base
+{
+}
+",
+    );
+    write(
+        "src/Models/Wrapper.php",
+        r"<?php
+
+namespace App\Models;
+
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
+
+/** @mixin Model&Authenticatable */
+class Wrapper
+{
+    /** @param array<mixed> $arguments */
+    public function __call(string $method, array $arguments): mixed
+    {
+        return null;
+    }
+
+    public function __get(string $name): mixed
+    {
+        return null;
+    }
+}
+",
+    );
+    write(
+        "src/Caller.php",
+        r"<?php
+
+namespace App;
+
+use App\Models\Plain;
+use App\Models\Single;
+use App\Models\User;
+use App\Models\Wrapper;
+
+class Caller
+{
+    public function user(User $user): string
+    {
+        $user->missingMethod();
+        $user->getAuthIdentifierName();
+
+        return $user->missingProperty;
+    }
+
+    public function single(Single $user): string
+    {
+        $user->missingMethod();
+        $user->getAuthIdentifierName();
+
+        return $user->missingProperty;
+    }
+
+    public function plain(Plain $user): string
+    {
+        $user->missingMethod();
+
+        return $user->missingProperty;
+    }
+
+    public function wrapper(Wrapper $wrapper): bool
+    {
+        $wrapper->getAuthIdentifierName();
+        $wrapper->missingMethod();
+        $value = $wrapper->missingProperty;
+
+        return $wrapper->exists;
+    }
+}
+",
+    );
+    let mut parameters = Array::new();
+    parameters.set(Key::from("level"), Parameter::Int(7));
+    parameters.set(Key::from("noModelMake"), Parameter::Bool(true));
+    let mut project = Project::from_config(&root, &parameters);
+    project.analysed = [
+        "Caller",
+        "Models/User",
+        "Models/Single",
+        "Models/Plain",
+        "Models/Wrapper",
+    ]
+    .iter()
+    .map(|f| root.join(format!("src/{f}.php")))
+    .collect();
+    project.scanned = vec![root.join("laravel.php"), framework.join("Application.php")];
+    let mut got: Vec<_> = (run(&project).unwrap().into_iter())
+        .map(|e| (e.line, e.identifier, e.message))
+        .collect();
+    std::fs::remove_dir_all(&root).unwrap();
+    got.sort();
+    let error =
+        |line, identifier: &str, message: &str| (line, identifier.to_string(), message.to_string());
+    let method = "method.notFound";
+    let property = "property.notFound";
+    assert_eq!(
+        got,
+        [
+            error(
+                14,
+                method,
+                "Call to an undefined method App\\Models\\User::missingMethod()."
+            ),
+            error(
+                17,
+                property,
+                "Access to an undefined property App\\Models\\User::$missingProperty."
+            ),
+            error(
+                22,
+                method,
+                "Call to an undefined method App\\Models\\Single::missingMethod()."
+            ),
+            error(
+                25,
+                property,
+                "Access to an undefined property App\\Models\\Single::$missingProperty."
+            ),
+            error(
+                30,
+                method,
+                "Call to an undefined method App\\Models\\Plain::missingMethod()."
+            ),
+            error(
+                32,
+                property,
+                "Access to an undefined property App\\Models\\Plain::$missingProperty."
+            ),
+            error(
+                38,
+                method,
+                "Call to an undefined method App\\Models\\Wrapper::missingMethod()."
+            ),
+            error(
+                39,
+                property,
+                "Access to an undefined property App\\Models\\Wrapper::$missingProperty."
+            ),
+        ]
+    );
+}
+
 /// Larastan asks the booted container for `app(ExceptionHandler::class)`: bootstrap/app.php's `withExceptions()` binds
 /// the framework's handler, and a discovered package's provider (Collision's) binds its own over it. PHPStan 2.3.7
 /// with Larastan 3.15.0 in a Laravel 13.44.1 app dumps `Illuminate\Foundation\Exceptions\Handler` without Collision

@@ -309,12 +309,21 @@ impl<'a> Checker<'a, '_> {
             if matches!(mixin.resolve_to_bounds(), Type::Mixed { .. } | Type::Error) {
                 return Err(Unknown(None));
             }
+            // MixinMethodsClassReflectionExtension keeps `$inProcess[$typeDescription][$methodName]` on the
+            // extension, so it also holds across the `hasMethod()` another extension makes inside the lookup
+            // (AuthsMethodsExtension asks the auth model, whose `@mixin` names the auth contract again).
+            thread_local! {
+                static IN_PROCESS: std::cell::RefCell<HashSet<(String, Vec<u8>)>> = Default::default();
+            }
             let key = declared::with_classes(self, || mixin.describe(Level::TypeOnly));
-            if !active.insert(key.clone()) {
+            let process = (key.clone(), name.to_vec());
+            if !IN_PROCESS.with_borrow_mut(|p| p.insert(process.clone())) {
                 continue;
             }
+            active.insert(key.clone());
             let method = self.extended_method(&mixin, name, active, shallow);
             active.remove(&key);
+            IN_PROCESS.with_borrow_mut(|p| p.remove(&process));
             if let Some(mut method) = method? {
                 // PHPStan's MixinMethodReflection: static when the class has a native __callStatic.
                 if members::method(self, k, b"__callStatic").is_some() {
