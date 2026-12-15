@@ -31,7 +31,7 @@ We still contribute small, isolated fixes upstream when practical, but our roadm
 | Fork docs and README notice | Added in Phase 0 |
 | CI workflows | Fork-specific `Fork CI` (fast push/PR) and `Fork Nightly` (scheduled Linux full suite); upstream CI, Coverage, Release and Docker workflows are kept for merge context but are not used on this fork |
 | Local build notes | See `fork/build.md` (Zig-based build on a machine without system gcc) |
-| Analysis cache | Port of upstream PR #195 is open as fork PR [#1](https://github.com/dmdboi/pun/pull/1) (`feat/analyse-cache`); evaluation and benchmark results in `fork/pr-195-cache-evaluation.md`; `fork/eval-cache.sh` reproduces them. Not merged to `main` yet (upstream already has a format/lint/check result cache) |
+| Analysis cache | Port of upstream PR #195 merged as fork PR [#1](https://github.com/dmdboi/pun/pull/1) (`feat/analyse-cache`, commit `f677b9b20`, merge `138cd4585`): unchanged `analyse` ~0.17 s / warm `check` ~0.19–0.28 s on Pinkary and Laravel Framework, cached output byte-identical to `--no-cache`. Evaluation: `fork/pr-195-cache-evaluation.md`; reproduce with `fork/eval-cache.sh` |
 
 ## Syncing upstream
 

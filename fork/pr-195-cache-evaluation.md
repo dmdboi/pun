@@ -1,6 +1,6 @@
 # Evaluation: PR #195 analysis result cache as our first fork delta
 
-_Status: evaluation complete; port is open as fork PR [#1](https://github.com/dmdboi/pun/pull/1) (`feat/analyse-cache`, commit `f677b9b20`), 2026-12-15. Target upstream base: `e6502a5` (v0.4.12 + 4 commits). Prior art: `shipfastlabs/pun#195`, head `cca88d828929d6374fb52251885b95698e21222a`._
+_Status: evaluation complete; port merged as fork PR [#1](https://github.com/dmdboi/pun/pull/1) (`feat/analyse-cache`, commit `f677b9b20`, merge commit `138cd4585`), 2026-12-15. Target upstream base: `e6502a5` (v0.4.12 + 4 commits). Prior art: `shipfastlabs/pun#195`, head `cca88d828929d6374fb52251885b95698e21222a`._
 
 ## What PR #195 is
 
