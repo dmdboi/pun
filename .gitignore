@@ -13,3 +13,7 @@ __pycache__/
 .vscode/
 .env
 docker/bin/
+
+# Internal fork planning/notes stay local; never publish them from this fork.
+/fork/
+/FORK.md
