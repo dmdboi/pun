@@ -1,0 +1,127 @@
+name: Fork Nightly
+
+# Full Linux regression suite for this fork, modeled on the jobs in upstream's ci.yml
+# (lint, test, analyse, parity). Runs nightly and on demand; the fast per-push checks are in
+# Fork CI. Upstream's ci.yml itself is disabled on this fork and kept only for merge context.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_DEV_OPT_LEVEL: 1
+  PCRE2_SYS_STATIC: 1
+
+jobs:
+  lint:
+    name: lint (clippy, fmt, generated data)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100"
+          components: rustfmt, clippy
+      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: lint
+          cache-on-failure: true
+      - name: rule mapping and generated docs
+        run: |
+          python3 scripts/check-rule-mapping.py
+          python3 scripts/test-rule-docs.py
+          python3 scripts/gen-rule-docs.py --check
+      - name: shellcheck the installer
+        run: shellcheck -s sh docs/public/install
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: test (workspace except analyse)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/oracle
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100"
+      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: test
+          cache-on-failure: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            corpus/pinkary
+            corpus/laravel-framework
+            corpus/larastan
+            corpus/laravel-pint
+          key: corpus4-${{ hashFiles('corpus/manifest.toml', 'scripts/corpus.sh') }}
+      - run: scripts/corpus.sh pinkary laravel-framework larastan laravel-pint
+      - uses: taiki-e/install-action@e800962fea8b802cd1bd32c4e6f08fbda4bb0048 # nextest
+        with:
+          tool: nextest
+      - run: cargo nextest run --workspace --exclude punphp-analyse --locked --no-fail-fast
+
+  analyse:
+    name: test (punphp-analyse)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/oracle
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100"
+      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: analyse
+          cache-on-failure: true
+      - uses: taiki-e/install-action@e800962fea8b802cd1bd32c4e6f08fbda4bb0048 # nextest
+        with:
+          tool: nextest
+      - run: cargo nextest run -p punphp-analyse --locked --no-fail-fast
+
+  parity:
+    name: format parity (Pint harness)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/oracle
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100"
+      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: parity
+          cache-on-failure: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            corpus/pinkary
+            corpus/laravel-framework
+          key: corpus-${{ hashFiles('corpus/manifest.toml', 'scripts/corpus.sh') }}
+      - run: scripts/corpus.sh pinkary laravel-framework
+      - run: cargo build --locked -p punphp -p punphp-harness
+      - run: target/debug/pun-harness format --corpus pinkary --corpus laravel-framework --diffs 20

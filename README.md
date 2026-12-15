@@ -1,5 +1,8 @@
 <p align="center"><img src="docs/public/og.png" width="600" alt="Pun: ultrafast unified PHP tooling"></p>
 
+> [!NOTE]
+> **Fork notice:** this is the public tracking fork [`dmdboi/pun`](https://github.com/dmdboi/pun) of [`shipfastlabs/pun`](https://github.com/shipfastlabs/pun). It is not an official Pun release. See [FORK.md](FORK.md) for scope, CI, sync policy and differences; CLI/config names (`pun`, `pun.toml`, `PUN_*`) remain compatible with upstream.
+
 <p align="center">
 <a href="https://packagist.org/packages/shipfastlabs/pun"><img src="https://img.shields.io/packagist/dt/shipfastlabs/pun" alt="Total Downloads"></a>
 <a href="https://packagist.org/packages/shipfastlabs/pun"><img src="https://img.shields.io/packagist/v/shipfastlabs/pun" alt="Latest Stable Version"></a>
