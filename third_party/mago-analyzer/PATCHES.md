@@ -5378,3 +5378,10 @@ docblocks, which sets the flag `false`; `pun analyse` keeps the default.
 `crates/pun-lint/tests/rector/RecastingRemovalRector/Oracle/disjunction_native_scope.php.inc` covers it against
 Rector 2.9.2, with a direct guard and an early return on `||` as the controls.
 `crates/pun-analyse/tests/disjunction_holders.rs` checks the PHPDoc scope against PHPStan 2.3.5.
+
+## Recorded subclass reads
+
+`statement/class_like/mod.rs` and `reconciler/negated_assertion_reconciler.rs` read a class's `child_class_likes`
+directly; each now records the class's descendants through `mago_codex::reads::record_descendants()` first, so Pun's
+analyse result cache analyses a file again when a subclass is added or removed (mago-codex's PATCHES.md, "Recorded
+codebase reads"). Behaviour is unchanged.

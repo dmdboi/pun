@@ -10,7 +10,7 @@ use mago_syntax::walker::MutWalker;
 
 use crate::codebase::{parse, read};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 enum Value {
     Array(Vec<(String, Value)>),
     String(String),
@@ -54,8 +54,9 @@ impl Value {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub(crate) struct App {
+    #[serde(serialize_with = "crate::fingerprint::unordered")]
     container: HashMap<String, String>,
     auth: Option<Value>,
     pub(crate) date_class: String,
@@ -291,7 +292,7 @@ pub(crate) fn framework_bindings(root: &Path) -> Vec<(String, String)> {
 /// which binds the framework's.
 pub(crate) fn bootstrap_bindings(root: &Path) -> Vec<(String, String)> {
     let mut bindings = package_bindings(root);
-    let app = std::fs::read_to_string(root.join("bootstrap/app.php")).unwrap_or_default();
+    let app = crate::io::read_to_string(root.join("bootstrap/app.php")).unwrap_or_default();
     let kernels = if super::testbench::package(root).is_some() {
         Some("Orchestra\\Testbench")
     } else if app.contains("Application::configure(") {
@@ -414,7 +415,7 @@ fn class_constant(names: &ResolvedNames, e: &Expression) -> Option<String> {
 /// The app's `.env`, then the `env` of `testbench.yaml`, which Testbench sets afterwards in Laravel's immutable
 /// repository, so a variable the `.env` sets keeps its value.
 fn dot_env(root: &Path) -> HashMap<String, String> {
-    let text = std::fs::read_to_string(root.join(".env")).unwrap_or_default();
+    let text = crate::io::read_to_string(root.join(".env")).unwrap_or_default();
     let mut env = env_lines(text.lines());
     for (k, v) in env_lines(super::testbench::env(root).iter().map(String::as_str)) {
         env.entry(k).or_insert(v);
@@ -446,12 +447,12 @@ fn env_lines<'a>(lines: impl Iterator<Item = &'a str>) -> HashMap<String, String
 
 fn auth_config(root: &Path, framework: &Path, env: &HashMap<String, String>) -> Option<Value> {
     let cached = root.join("bootstrap/cache/config.php");
-    if cached.is_file() {
+    if crate::io::is_file(&cached) {
         return returned(&cached, env)?.get("auth").cloned();
     }
     let base = returned(&framework.join("config/auth.php"), env);
     let app = root.join("config/auth.php");
-    let app = if app.is_file() {
+    let app = if crate::io::is_file(&app) {
         returned(&app, env)
     } else {
         None
@@ -560,7 +561,7 @@ fn array(
 
 fn date_class(root: &Path) -> Option<String> {
     let mut found = None;
-    let mut files: Vec<_> = std::fs::read_dir(root.join("app/Providers"))
+    let mut files: Vec<_> = crate::io::read_dir(root.join("app/Providers"))
         .into_iter()
         .flatten()
         .flatten()
