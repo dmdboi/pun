@@ -40,7 +40,7 @@ fn sequence(package: &Path, key: &str) -> Vec<String> {
         "testbench.yaml.dist",
     ]
     .iter()
-    .find_map(|name| std::fs::read_to_string(package.join(name)).ok()) else {
+    .find_map(|name| crate::io::read_to_string(package.join(name)).ok()) else {
         return Vec::new();
     };
     let mut items = Vec::new();
@@ -77,7 +77,7 @@ pub(crate) fn providers(root: &Path) -> Vec<PathBuf> {
     let Some(package) = package(root) else {
         return Vec::new();
     };
-    let Some(composer) = std::fs::read(package.join("composer.json"))
+    let Some(composer) = crate::io::read(package.join("composer.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
     else {
