@@ -117,7 +117,7 @@ fn autoload_files(
             directories
                 .into_iter()
                 .map(|directory| base.join(directory).join(&file))
-                .filter(|file| crate::io::is_file(file)),
+                .filter(crate::io::is_file),
         );
     }
     files
