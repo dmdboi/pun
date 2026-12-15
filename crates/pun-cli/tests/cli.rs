@@ -614,6 +614,8 @@ fn list_files() {
 fn pun_only_behaviour() {
     let dir = scratch("cli", "own");
     reset(&dir, &files());
+    // No tool config either: auto-discovery only applies when one of them exists.
+    std::fs::remove_file(dir.join("pint.json")).unwrap();
     for cmd in [
         &["format"][..],
         &["lint"],
@@ -636,6 +638,7 @@ fn pun_only_behaviour() {
     assert_eq!(code, Some(0));
     let (_, _, code) = pun(&dir, &["format", "--test", "--no-config"]);
     assert_eq!(code, Some(1));
+    std::fs::write(dir.join("pint.json"), PINT_JSON).unwrap();
     migrate(&dir);
     let (out, _, code) = pun(&dir, &["list-files", "--command", "format"]);
     let listed: Vec<&str> = out.lines().collect();

@@ -117,7 +117,7 @@ pub struct Rector {
 
 /// A Rector set file rector.php names, as its Pun set (`rector/dead-code`, `rector-laravel/laravel-code-quality`), when
 /// Pun has it.
-fn set_of(path: &str) -> Option<String> {
+pub(super) fn set_of(path: &str) -> Option<String> {
     let name = path.rsplit('/').next()?.strip_suffix(".php")?;
     let pun = if path.contains("rector-phpunit") {
         format!("rector-phpunit/{name}")
@@ -133,6 +133,103 @@ fn set_of(path: &str) -> Option<String> {
     crate::schema::rector_sets()
         .contains_key(&pun)
         .then_some(pun)
+}
+
+/// A path that [`set_of`] reads back as `pun`: the static `rector.php` reader turns a set constant or path into its
+/// Pun set the same way `pun migrate` does.
+pub(super) fn set_path(pun: &str) -> String {
+    if let Some(rest) = pun.strip_prefix("rector-laravel/") {
+        format!("/vendor/rector-laravel/config/sets/{rest}.php")
+    } else if let Some(rest) = pun.strip_prefix("rector-phpunit/") {
+        format!("/vendor/rector-phpunit/src/Set/{rest}.php")
+    } else if let Some(rest) = pun.strip_prefix("pest/") {
+        format!("/vendor/pest-plugin-rector/config/sets/pest-{rest}.php")
+    } else if let Some(rest) = pun.strip_prefix("rector/") {
+        format!("/vendor/rector/rector/config/set/{rest}.php")
+    } else {
+        pun.to_string()
+    }
+}
+
+/// The Rector rule classes a Pun set holds, as the static `rector.php` reader expands it for [`from_rector`].
+pub(super) fn set_members(pun: &str) -> Vec<String> {
+    struct Classes {
+        by_tool: BTreeMap<(String, String), String>,
+        by_short: BTreeMap<String, Vec<(String, String)>>,
+    }
+
+    fn classes() -> &'static Classes {
+        static T: std::sync::LazyLock<Classes> = std::sync::LazyLock::new(|| {
+            let mut out = Classes {
+                by_tool: BTreeMap::new(),
+                by_short: BTreeMap::new(),
+            };
+            for (tool, section) in mapping::under("upstream") {
+                if !matches!(
+                    tool,
+                    "rector" | "rector-laravel" | "rector-phpunit" | "pest-plugin-rector"
+                ) {
+                    continue;
+                }
+                for e in section.table().values() {
+                    let Some(class) = e.get("class").and_then(toml::Value::as_str) else {
+                        continue;
+                    };
+                    let short = class.rsplit('\\').next().unwrap().to_string();
+                    out.by_tool
+                        .insert((tool.to_string(), short.clone()), class.to_string());
+                    out.by_short
+                        .entry(short)
+                        .or_default()
+                        .push((tool.to_string(), class.to_string()));
+                }
+            }
+            out
+        });
+        &T
+    }
+
+    let tool = if pun.starts_with("rector-laravel/") {
+        "rector-laravel"
+    } else if pun.starts_with("rector-phpunit/") {
+        "rector-phpunit"
+    } else if pun.starts_with("pest/") {
+        "pest-plugin-rector"
+    } else {
+        "rector"
+    };
+    let classes = classes();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let Some(rules) = crate::schema::rector_sets().get(pun) else {
+        return out;
+    };
+    for names in rules.values() {
+        for short in names {
+            let class = classes
+                .by_tool
+                .get(&(tool.to_string(), short.clone()))
+                .or_else(|| {
+                    let all = classes.by_short.get(short)?;
+                    all.iter()
+                        .find(|(t, _)| t == tool)
+                        .or_else(|| all.iter().find(|(t, _)| t == "rector"))
+                        .or_else(|| all.first())
+                        .map(|(_, c)| c)
+                });
+            if let Some(class) = class
+                && seen.insert(class.clone())
+            {
+                out.push(class.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Whether `class` is a Rector rule class in Pun's mapping, for `withSkip()`.
+pub(super) fn known_class(class: &str) -> bool {
+    by_class().contains_key(class)
 }
 
 /// The Pun options that keep a rule merged with a PHP-CS-Fixer fixer to what its Rector rules check, so a project

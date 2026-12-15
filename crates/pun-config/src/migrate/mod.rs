@@ -1,7 +1,9 @@
 pub mod phpstan;
 pub(crate) mod rector;
+mod rector_php;
 
 pub use rector::{Configured, Reconciled, Rector, RectorConfig, compose, from_rector};
+pub use rector_php::read_rector_php;
 
 use crate::{Rule, fixer_entries, preset_rules, rule_of, rule_set};
 use anyhow::{Context, Result, bail};

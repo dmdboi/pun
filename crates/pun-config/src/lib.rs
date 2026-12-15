@@ -203,16 +203,36 @@ pub fn fixer_of(command: &str, rule: &str) -> Option<&'static str> {
         .map(|(k, _)| k.as_str())
 }
 
+/// The direct config a command reads when there is no `pun.toml` and no `--config`: each command has its own
+/// tool. `pun check` (`Scope::All`) never mixes several tools' direct configs; it keeps asking for `pun.toml`.
+fn discover_direct(root: &Path, scope: Option<Scope>) -> Option<PathBuf> {
+    let names: &[&str] = match scope {
+        Some(Scope::Format) => &["pint.json"],
+        Some(Scope::Analyse) => &["phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"],
+        Some(Scope::Lint) => &["rector.php"],
+        Some(Scope::All) | None => return None,
+    };
+    names
+        .iter()
+        .map(|name| root.join(name))
+        .find(|path| path.is_file())
+}
+
 pub fn load(root: &Path, opts: &Options) -> Result<Config> {
     let composer = composer::detect(root)?;
     check_composer(&composer, opts.ignore_php_constraint)?;
     let mut sources = composer.sources.clone();
-    let path = root.join(opts.config.as_deref().unwrap_or(Path::new("pun.toml")));
+    let mut path = root.join(opts.config.as_deref().unwrap_or(Path::new("pun.toml")));
     if opts.no_config || (opts.config.is_none() && !path.exists()) {
         if !opts.no_config && opts.preset.is_none() {
-            bail!(NO_CONFIG);
+            if let Some(found) = discover_direct(root, opts.scope) {
+                path = found;
+            } else {
+                bail!(NO_CONFIG);
+            }
+        } else {
+            return parse(root, &path, "", opts, &composer, sources);
         }
-        return parse(root, &path, "", opts, &composer, sources);
     }
     if let Some(kind) = direct::kind(&path) {
         // Read once here so a missing or unreadable direct config reports the same error as pun.toml.
