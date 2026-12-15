@@ -11,9 +11,11 @@ This repository is a **tracking fork** of [shipfastlabs/pun](https://github.com/
 
 Upstream is very active but effectively single-maintainer and slow to merge large external PRs (see the benchmark repo's `docs/fork-plan.md`, local path `/home/max/Projects/docs/fork-plan.md`, for the data and effort estimates). We need to own features upstream will not take on our timeline:
 
-1. **Analysis result cache** (warm/incremental `pun analyse`) — upstream closed the 56-file PR #195 for code-size reasons; this is our first feature delta.
-2. **Parity on our projects:** latest Pint/PHPStan/Larastan/Rector behavior, PHPStan `ignoreErrors`/baselines, `.dist` config discovery, and differential tests for the rules we enable.
-3. **True single-pass `pun check`** and **lower peak memory**, gated by benchmarks.
+1. **Parity on our projects (main focus):** match current Pint/PHPStan/Larastan/Rector behavior and rules, including PHPStan `ignoreErrors`/baselines, `.dist` config discovery, and differential tests for the rules we enable. See [`fork/parity.md`](fork/parity.md).
+2. **Analysis result cache** (warm/incremental `pun analyse`) — upstream closed the 56-file PR #195 for code-size reasons; ported as our first merged delta (PR #1).
+3. **True single-pass `pun check`** and **lower peak memory**, gated by benchmarks and only after the parity gates.
+
+Parity is the requirement that decides whether we can actually replace the PHP tools; cache, single-pass and memory work are secondary until the parity gates in `fork/parity.md` pass on our projects.
 
 We still contribute small, isolated fixes upstream when practical, but our roadmap never blocks on upstream review.
 
