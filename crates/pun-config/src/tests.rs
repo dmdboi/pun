@@ -1559,11 +1559,9 @@ mod migrate {
         assert_eq!(m.unsupported, [] as [std::string::String; 0]);
         assert_eq!(
             m.toml,
-            r#"[files]
-exclude = ["a"]
-
-[format]
+            r#"[format]
 preset = "laravel"
+exclude = ["a"]
 not-path = ["y"]
 
 [format.rules]
@@ -1618,8 +1616,8 @@ files = ["*y*"]
     }
 
     /// Pint runs `final_class` and every other rule as a fixer on the files its finder keeps (issue #41), so the
-    /// files `notPath` and `notName` skip are skipped by the lint rules the config brings too; `exclude` is
-    /// `[files] exclude`, which lint already honors.
+    /// files `notPath` and `notName` skip are skipped by the lint rules the config brings too; `exclude` is Pint's
+    /// finder scope and stays under `[format]` (it must not hide files from lint/analyse).
     #[test]
     fn skips_lint_rules_where_pint_skips_files() {
         let m = pint(
@@ -1627,11 +1625,9 @@ files = ["*y*"]
         );
         assert_eq!(
             m.toml,
-            r##"[files]
-exclude = ["legacy"]
-
-[format]
+            r##"[format]
 preset = "empty"
+exclude = ["legacy"]
 not-path = ["tests/Support/TestCase.php", "a[1]*.php", "#^legacy#"]
 not-name = ["*Controller.php", "_ide_helper.php", "Foo*.php", "/^x/"]
 
@@ -2201,7 +2197,7 @@ files = ["*tests/Support/TestCase.php*", '*a\[1\]\*.php*', "**/*Controller.php",
         .unwrap();
         assert_eq!(
             m.toml,
-            "[files]\npaths = [\"src\"]\nexclude = [\"x\", \"b\"]\n\n[format]\npreset = \"empty\"\nnot-name = [\"n\", \"m\"]\n\n[format.rules]\n\"strings/single-quote\" = true\n\"operators/concat-spacing\" = \"one\"\n"
+            "[files]\npaths = [\"src\"]\n\n[format]\npreset = \"empty\"\nexclude = [\"x\", \"b\"]\nnot-name = [\"n\", \"m\"]\n\n[format.rules]\n\"strings/single-quote\" = true\n\"operators/concat-spacing\" = \"one\"\n"
         );
         assert!(m.unsupported.is_empty());
     }
