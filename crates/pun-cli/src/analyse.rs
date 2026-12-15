@@ -615,6 +615,7 @@ pub(crate) fn run(a: &AnalyseArgs) -> Result<Exit> {
     let opts = Options {
         config: a.config.clone(),
         ignore_php_constraint: crate::ignore_php_constraint(),
+        scope: Some(pun_config::Scope::Analyse),
         ..Default::default()
     };
     let cfg = crate::run::load(&root, &opts)?;

@@ -2203,6 +2203,7 @@ files = ["*tests/Support/TestCase.php*", '*a\[1\]\*.php*', "**/*Controller.php",
     }
 }
 
+mod direct;
 mod options;
 mod phpstan;
 mod rector;

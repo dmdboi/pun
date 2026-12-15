@@ -1,5 +1,6 @@
 pub mod composer;
 mod constraint;
+mod direct;
 mod explain;
 pub mod extensions;
 mod identifiers;
@@ -95,6 +96,16 @@ pub struct Config {
     pub sources: Vec<PathBuf>,
 }
 
+/// Which command is loading the config. Used to reject a direct tool config passed to the wrong command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Format,
+    Lint,
+    Analyse,
+    /// A run that covers every command (`pun check`).
+    All,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Options {
     pub config: Option<PathBuf>,
@@ -102,6 +113,8 @@ pub struct Options {
     pub preset: Option<String>,
     /// Load a project whose composer.json allows PHP < 8.4 (the harness's escape hatch for older corpora).
     pub ignore_php_constraint: bool,
+    /// The command asking for the config, for direct tool configs; `None` accepts any config kind.
+    pub scope: Option<Scope>,
 }
 
 #[derive(Deserialize, Default)]
@@ -195,20 +208,26 @@ pub fn load(root: &Path, opts: &Options) -> Result<Config> {
     check_composer(&composer, opts.ignore_php_constraint)?;
     let mut sources = composer.sources.clone();
     let path = root.join(opts.config.as_deref().unwrap_or(Path::new("pun.toml")));
-    let text = if opts.no_config || (opts.config.is_none() && !path.exists()) {
+    if opts.no_config || (opts.config.is_none() && !path.exists()) {
         if !opts.no_config && opts.preset.is_none() {
             bail!(NO_CONFIG);
         }
-        String::new()
-    } else {
-        let t = std::fs::read_to_string(&path)
-            .with_context(|| format!("can't read {}", path.display()))?;
+        return parse(root, &path, "", opts, &composer, sources);
+    }
+    if let Some(kind) = direct::kind(&path) {
+        // Read once here so a missing or unreadable direct config reports the same error as pun.toml.
+        std::fs::read(&path).with_context(|| format!("can't read {}", path.display()))?;
         if !sources.contains(&path) {
             sources.push(path.clone());
         }
-        t
-    };
-    parse(root, &path, &text, opts, &composer, sources)
+        return direct::load(root, &path, kind, opts, &composer, sources);
+    }
+    let t =
+        std::fs::read_to_string(&path).with_context(|| format!("can't read {}", path.display()))?;
+    if !sources.contains(&path) {
+        sources.push(path.clone());
+    }
+    parse(root, &path, &t, opts, &composer, sources)
 }
 
 pub fn from_toml(root: &Path, text: &str) -> Result<Config> {

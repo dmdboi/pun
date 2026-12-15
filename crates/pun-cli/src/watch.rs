@@ -59,14 +59,15 @@ pub(crate) fn run(mut a: FormatArgs) -> Result<Exit> {
         if !root.exists() {
             return Ok(Exit::Success);
         }
-        let files =
-            match load_config(&a, &root).and_then(|cfg| crate::finder::discover(&cfg, &a.paths)) {
-                Ok(f) => f,
-                Err(e) => {
-                    report(&a, Err(e));
-                    continue;
-                }
-            };
+        let files = match load_config(&a, &root, pun_config::Scope::Format)
+            .and_then(|cfg| crate::finder::discover(&cfg, &a.paths))
+        {
+            Ok(f) => f,
+            Err(e) => {
+                report(&a, Err(e));
+                continue;
+            }
+        };
         let targets: Vec<PathBuf> = files
             .into_iter()
             .filter(|f| changed.contains(f) && !f.is_symlink())

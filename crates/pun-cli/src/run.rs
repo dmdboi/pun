@@ -5,7 +5,7 @@ use crate::render::{Look, RunError, Spinner};
 use crate::report::{self, Abort, FileResult, Status};
 use crate::{Exit, FormatArgs, root};
 use anyhow::Result;
-use pun_config::{Config, Options, Rule};
+use pun_config::{Config, Options, Rule, Scope};
 use pun_format::{LintError, Pipeline};
 use pun_lint::problem::ignore::{Ignores, covers};
 use pun_lint::problem::{LineIndex, Problem};
@@ -59,12 +59,13 @@ fn run_file(p: &Pipeline, file: &Path, code: &[u8]) -> Result<Run> {
     Ok(r.map(|f| f.map(|f| (f.code, f.applied))))
 }
 
-pub(crate) fn load_config(a: &FormatArgs, root: &Path) -> Result<Config> {
+pub(crate) fn load_config(a: &FormatArgs, root: &Path, scope: Scope) -> Result<Config> {
     let opts = Options {
         config: a.config.clone(),
         no_config: a.no_config,
         preset: a.preset.clone(),
         ignore_php_constraint: crate::ignore_php_constraint(),
+        scope: Some(scope),
     };
     load(root, &opts)
 }
@@ -165,7 +166,12 @@ pub(crate) fn stage_settling(
     }
     let started = std::time::Instant::now();
     let root = root()?;
-    let cfg = load_config(a, &root)?;
+    let scope = match stage {
+        Stage::Format => Scope::Format,
+        Stage::Lint { .. } => Scope::Lint,
+        Stage::Check { .. } => Scope::All,
+    };
+    let cfg = load_config(a, &root, scope)?;
     let plan = ported_plan(a, &cfg, lint)?;
     let lints = stage != Stage::Format;
     let formats = !matches!(stage, Stage::Lint { .. });

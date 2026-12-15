@@ -40,11 +40,17 @@ pub(crate) fn run(a: ListFilesArgs) -> Result<Exit> {
         Some(f) => bail!("--format={f}: expected `json`"),
     };
     let root = super::root()?;
+    let scope = a.command.map(|c| match c {
+        CommandArg::Format => pun_config::Scope::Format,
+        CommandArg::Lint => pun_config::Scope::Lint,
+        CommandArg::Analyse => pun_config::Scope::Analyse,
+    });
     let cfg = pun_config::load(
         &root,
         &Options {
             config: a.config,
             ignore_php_constraint: crate::ignore_php_constraint(),
+            scope,
             ..Default::default()
         },
     )?;
