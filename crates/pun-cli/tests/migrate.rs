@@ -192,6 +192,24 @@ fn skips_unsupported_rules() {
         read(&d, "pun.toml"),
         "# Written by `pun migrate` from pint.json.\n[format]\npreset = \"empty\"\n\n[format.rules]\n\"arrays/syntax\" = true\n"
     );
+    let d = project(
+        "pint-exclude",
+        &[(
+            "pint.json",
+            r#"{"preset":"empty","rules":{"array_syntax":true},"exclude":["database/migrations"]}"#,
+        )],
+    );
+    let (_, err, code) = pun(&d, &["migrate", "--yes"]);
+    assert_eq!((err.as_str(), code), ("", Some(0)));
+    // Pint's exclude is format-only; putting it under [files] would hide files from lint/analyse too.
+    assert_eq!(
+        read(&d, "pun.toml"),
+        "# Written by `pun migrate` from pint.json.\n[format]\npreset = \"empty\"\nexclude = [\"database/migrations\"]\n\n[format.rules]\n\"arrays/syntax\" = true\n"
+    );
+}
+
+#[test]
+fn broken_pint_json_is_reported() {
     let d = project("broken", &[("pint.json", "{")]);
     let (_, err, code) = pun(&d, &["migrate"]);
     assert_eq!(

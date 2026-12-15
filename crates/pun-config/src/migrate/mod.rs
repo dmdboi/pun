@@ -235,6 +235,9 @@ fn finder(config: &Map<String, Value>, root: Option<&Path>) -> FinderKeys {
             _ => vec![],
         }
     };
+    // `in` directories are the shared finder roots (`[files] paths`). `exclude`, like `notPath` and `notName`, is
+    // Pint's own finder scope: it must stay under `[format]`, or it would also hide files from `pun lint` and
+    // `pun analyse` that Rector/PHPStan still check.
     for (json, key) in [
         ("in", "paths"),
         ("exclude", "exclude"),
@@ -245,7 +248,7 @@ fn finder(config: &Map<String, Value>, root: Option<&Path>) -> FinderKeys {
         if list.is_empty() {
             continue;
         }
-        let out = if matches!(json, "in" | "exclude") {
+        let out = if json == "in" {
             &mut keys.paths
         } else {
             &mut keys.format
